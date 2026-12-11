@@ -17,7 +17,7 @@
       }
     })();
   </script>
-  <title>PR Autopilot — B3IQ Managed Harnesses</title>
+  <title>PR Autopilot</title>
   <link rel="stylesheet" href="./b3iq-ui.css">
   <link rel="stylesheet" href="./styles.css">
 </head>
@@ -38,22 +38,20 @@
             </g>
           </svg>
         </div>
-        <div class="brand-text">
-          <span class="brand-title">PR Autopilot</span>
-          <span class="brand-sub">Managed harnesses</span>
-        </div>
+        <span class="brand-title">PR Autopilot</span>
       </div>
 
       <div class="topbar-telemetry">
-        <span id="env-mode-pill" class="b3-pill" data-tone="quiet">
+        <span id="env-mode-status" class="b3-status-inline" data-tone="live">
           <span id="env-mode-dot" class="b3-live-dot" aria-hidden="true"></span>
-          <span id="env-mode-text">Connecting</span>
+          <span id="env-mode-text">Ready</span>
         </span>
+        <span class="b3-vdiv" aria-hidden="true"></span>
         <button type="button" id="ensure-harness-btn" class="b3-btn b3-btn-raised" data-size="sm">
           <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
             <path d="M5.5 2.5v2M10.5 2.5v2M5.5 11.5v2M10.5 11.5v2M2.5 5.5h2M2.5 10.5h2M11.5 5.5h2M11.5 10.5h2M4.5 4.5h7v7h-7v-7Z" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
           </svg>
-          <span id="ensure-harness-label">Provision harness</span>
+          <span id="ensure-harness-label">Provision</span>
         </button>
         <button type="button" id="theme-toggle" class="b3-btn b3-btn-raised" data-size="sm" data-icon aria-label="Toggle color theme" title="Toggle light/dark theme">
           <svg class="icon-sun" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -74,47 +72,32 @@
           <span id="history-count" class="count-badge tabular-nums">0</span>
         </div>
         <div class="sidebar-search">
-          <input id="history-filter" class="b3-sunken" type="search" placeholder="Filter repo or PR…" aria-label="Filter review history">
+          <input id="history-filter" class="b3-input b3-sunken" data-size="sm" type="search" placeholder="Filter repo or PR…" aria-label="Filter review history">
         </div>
         <div id="history-list" class="history-list" role="list">
           <div class="empty-hint">No reviews persisted yet. Launch a PR review to start.</div>
         </div>
         <div class="sidebar-footer">
-          <div class="webhook-hint">
-            <span class="b3-group-label">GitHub webhook</span>
-            <code class="webhook-code">POST /api/webhooks/github</code>
-          </div>
+          <button type="button" id="webhook-info-btn" class="b3-btn b3-btn-ghost sidebar-webhook-btn" data-size="sm">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <circle cx="8" cy="4.25" r="1.75" stroke="currentColor" stroke-width="1.35"/>
+              <circle cx="4.25" cy="11.25" r="1.75" stroke="currentColor" stroke-width="1.35"/>
+              <circle cx="11.75" cy="11.25" r="1.75" stroke="currentColor" stroke-width="1.35"/>
+              <path d="M7.1 5.8 5.1 9.6M8.9 5.8l2 3.8M6 11.25h4" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>
+            </svg>
+            <span>Webhook</span>
+          </button>
         </div>
       </aside>
 
       <main class="main-stage">
-        <section class="launcher b3-card" data-kind="tile" aria-label="Launch pull request review">
-          <div class="launcher-top">
-            <div class="harness-bar">
-              <span class="b3-label">Coding harness</span>
-              <div id="harness-pills" class="b3-seg" role="radiogroup" aria-label="Select managed coding harness">
-                <button type="button" class="active" data-harness="opencode" role="radio" aria-checked="true">opencode</button>
-                <button type="button" data-harness="codex" role="radio" aria-checked="false">codex</button>
-                <button type="button" data-harness="pi" role="radio" aria-checked="false">pi</button>
-                <button type="button" data-harness="claude-code" role="radio" aria-checked="false">claude-code</button>
-              </div>
-            </div>
-
-            <div class="mode-bar">
-              <span class="b3-label">Mode</span>
-              <div class="b3-seg" role="radiogroup" aria-label="Review mode">
-                <button type="button" class="seg-btn active" data-mode="review" role="radio" aria-checked="true">Review</button>
-                <button type="button" class="seg-btn" data-mode="fix" role="radio" aria-checked="false">Propose fix</button>
-              </div>
-            </div>
-          </div>
-
-          <form id="review-form" class="launcher-form" novalidate>
+        <section class="launcher b3-card" aria-label="Launch pull request review">
+          <form id="review-form" class="action-bar" novalidate>
             <div class="input-group input-url">
               <label for="pr-url-input" class="sr-only">GitHub pull request URL</label>
               <input
                 id="pr-url-input"
-                class="b3-sunken"
+                class="b3-input b3-sunken"
                 name="pr_url"
                 type="url"
                 required
@@ -124,24 +107,56 @@
               >
               <kbd class="shortcut-kbd" aria-hidden="true">/</kbd>
             </div>
-            <div class="input-group input-focus">
-              <label for="focus-input" class="sr-only">Optional review focus</label>
-              <input
-                id="focus-input"
-                class="b3-sunken"
-                name="focus"
-                type="text"
-                autocomplete="off"
-                placeholder="Focus (optional): auth, SQL, race conditions…"
-              >
+
+            <label for="harness-select" class="sr-only">Coding harness</label>
+            <select id="harness-select" class="b3-select harness-select" name="harness_kind" aria-label="Coding harness">
+              <option value="opencode" selected>opencode</option>
+              <option value="codex">codex</option>
+              <option value="pi">pi</option>
+              <option value="claude-code">claude-code</option>
+            </select>
+
+            <div class="b3-seg" data-size="lg" role="radiogroup" aria-label="Review mode">
+              <button type="button" class="seg-btn active" data-mode="review" role="radio" aria-checked="true">Review</button>
+              <button type="button" class="seg-btn" data-mode="fix" role="radio" aria-checked="false">Fix</button>
             </div>
+
+            <button
+              type="button"
+              id="focus-toggle-btn"
+              class="b3-btn b3-btn-raised focus-toggle-btn"
+              data-icon
+              aria-expanded="false"
+              aria-controls="focus-row"
+              aria-label="Toggle optional review focus"
+              title="Optional review focus"
+            >
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M2.5 4.5h11M4.5 8h7M6.5 11.5h3" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/>
+              </svg>
+            </button>
+
             <button type="submit" id="launch-btn" class="b3-btn b3-btn-brand">
               <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
                 <path d="M4.5 3.25 12.5 8l-8 4.75V3.25Z" fill="currentColor"/>
               </svg>
-              <span id="launch-btn-label">Run harness</span>
+              <span id="launch-btn-label">Run</span>
             </button>
           </form>
+
+          <div id="focus-row" class="focus-row" hidden>
+            <label for="focus-input" class="sr-only">Optional review focus</label>
+            <input
+              id="focus-input"
+              class="b3-input b3-sunken"
+              data-size="sm"
+              name="focus"
+              type="text"
+              form="review-form"
+              autocomplete="off"
+              placeholder="Optional focus: auth, SQL injection, race conditions…"
+            >
+          </div>
 
           <div id="banner" class="banner" role="alert" hidden>
             <div class="banner-body">
@@ -153,49 +168,30 @@
         </section>
 
         <section class="console-grid" aria-label="Live review console">
-          <!-- Left pane: Harness Execution Stream + Hairline Waterfall -->
+          <!-- Left pane: Execution Stream + Hairline Waterfall -->
           <div class="pane pane-timeline b3-card" data-kind="box">
             <div class="b3-panel-head pane-header">
               <div class="pane-title-group">
-                <h2 class="pane-heading">Harness execution stream</h2>
-                <span id="stream-status-pill" class="b3-pill" data-tone="quiet">Idle</span>
+                <h2 class="pane-heading">Execution</h2>
+                <span id="stream-status-text" class="pane-status-text tabular-nums" data-tone="quiet">Idle</span>
               </div>
               <div class="pane-actions">
-                <button type="button" id="toggle-trace-btn" class="b3-btn b3-btn-raised" data-size="sm" disabled>
+                <button type="button" id="toggle-trace-btn" class="b3-btn b3-btn-raised" data-size="sm" aria-pressed="false" disabled>
                   <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
                     <path d="M2.5 4h5M2.5 8h9M5.5 12h8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
                   </svg>
-                  <span>Trace spans</span>
+                  <span>Spans</span>
                 </button>
               </div>
             </div>
 
             <div class="pane-inner">
-              <div class="telemetry-strip" aria-label="Turn telemetry">
-                <div class="metric">
-                  <span class="b3-label">Instance</span>
-                  <span id="metric-instance" class="metric-val mono">—</span>
-                </div>
-                <div class="metric">
-                  <span class="b3-label">Wake</span>
-                  <span id="metric-wake" class="metric-val">—</span>
-                </div>
-                <div class="metric">
-                  <span class="b3-label">Latency</span>
-                  <span id="metric-latency" class="metric-val tabular-nums">—</span>
-                </div>
-                <div class="metric">
-                  <span class="b3-label">Tools / models</span>
-                  <span id="metric-calls" class="metric-val tabular-nums">0 / 0</span>
-                </div>
-                <div class="metric">
-                  <span class="b3-label">Tokens (in / out)</span>
-                  <span id="metric-tokens" class="metric-val tabular-nums">0 / 0</span>
-                </div>
-                <div class="metric">
-                  <span class="b3-label">Est. cost</span>
-                  <span id="metric-cost" class="metric-val tabular-nums">Included</span>
-                </div>
+              <div id="exec-meta-line" class="exec-meta-line" hidden aria-label="Turn telemetry">
+                <span id="meta-instance" class="mono">—</span>
+                <span class="meta-dot" aria-hidden="true">·</span>
+                <span id="meta-tokens" class="tabular-nums">0 tokens</span>
+                <span class="meta-dot" aria-hidden="true">·</span>
+                <span id="meta-cost" class="tabular-nums">Included</span>
               </div>
 
               <div id="trace-drawer" class="trace-drawer" hidden>
@@ -218,62 +214,53 @@
             </div>
           </div>
 
-          <!-- Right pane: Findings Report, Unified Diff Patch, Replay -->
+          <!-- Right pane: Review Findings & Unified Diff -->
           <div class="pane pane-report b3-card" data-kind="box">
             <div class="b3-panel-head pane-header">
               <div class="pane-title-group">
-                <h2 class="pane-heading">Findings &amp; patch report</h2>
-                <span id="verdict-pill" class="b3-pill" data-tone="quiet">—</span>
+                <h2 class="pane-heading">Review</h2>
+                <span id="verdict-pill" class="b3-pill" data-tone="quiet" hidden>—</span>
               </div>
               <div class="pane-actions">
-                <button type="button" id="publish-replay-btn" class="b3-btn b3-btn-raised" data-size="sm" disabled>
-                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                    <path d="M6.5 9.5 9.5 6.5M7.2 4.8l1.2-1.2a2.5 2.5 0 0 1 3.5 3.5l-1.2 1.2M8.8 11.2l-1.2 1.2a2.5 2.5 0 1 1-3.5-3.5l1.2-1.2" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>
-                  </svg>
-                  <span id="publish-replay-label">Publish replay</span>
-                </button>
-                <a id="export-md-btn" class="b3-btn b3-btn-raised disabled-link" data-size="sm" href="#" download aria-disabled="true">
-                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                    <path d="M8 2.5v7.5m0 0L5.25 7.25M8 10l2.75-2.75M3 12.5h10" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
-                  </svg>
-                  <span>Export .md</span>
-                </a>
-                <button type="button" id="export-json-btn" class="b3-btn b3-btn-raised" data-size="sm" disabled>
-                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                    <path d="M5.5 3.5C4.5 3.5 4 4 4 5v1.8c0 .7-.4 1.2-1 1.2.6 0 1 .5 1 1.2V11c0 1 .5 1.5 1.5 1.5M10.5 3.5c1 0 1.5.5 1.5 1.5v1.8c0 .7.4 1.2 1 1.2-.6 0-1 .5-1 1.2V11c0 1-.5 1.5-1.5 1.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
-                  </svg>
-                  <span>JSON</span>
-                </button>
+                <details class="b3-menu" id="review-export-menu">
+                  <summary id="review-export-trigger" class="b3-btn b3-btn-raised" data-size="sm" aria-haspopup="menu" aria-disabled="true">
+                    <span>Export</span>
+                    <svg class="menu-chevron" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                      <path d="M4.25 6.25 8 10l3.75-3.75" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+                    </svg>
+                  </summary>
+                  <div class="b3-menu-panel" role="menu">
+                    <button type="button" id="copy-replay-btn" class="b3-menu-item" role="menuitem" disabled>
+                      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                        <path d="M6.5 9.5 9.5 6.5M7.2 4.8l1.2-1.2a2.5 2.5 0 0 1 3.5 3.5l-1.2 1.2M8.8 11.2l-1.2 1.2a2.5 2.5 0 1 1-3.5-3.5l1.2-1.2" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>
+                      </svg>
+                      <span>Copy replay URL</span>
+                    </button>
+                    <a id="export-md-btn" class="b3-menu-item disabled-link" href="#" download aria-disabled="true" role="menuitem">
+                      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                        <path d="M8 2.5v7.5m0 0L5.25 7.25M8 10l2.75-2.75M3 12.5h10" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+                      </svg>
+                      <span>Export .md</span>
+                    </a>
+                    <button type="button" id="export-json-btn" class="b3-menu-item" role="menuitem" disabled>
+                      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                        <path d="M5.5 3.5C4.5 3.5 4 4 4 5v1.8c0 .7-.4 1.2-1 1.2.6 0 1 .5 1 1.2V11c0 1 .5 1.5 1.5 1.5M10.5 3.5c1 0 1.5.5 1.5 1.5v1.8c0 .7.4 1.2 1 1.2-.6 0-1 .5-1 1.2V11c0 1-.5 1.5-1.5 1.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+                      </svg>
+                      <span>Export JSON</span>
+                    </button>
+                    <div class="b3-menu-sep" role="separator"></div>
+                    <button type="button" id="publish-replay-btn" class="b3-menu-item" role="menuitem" disabled>
+                      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                        <path d="M13 8a5 5 0 1 1-1.46-3.54M13 3v2.5h-2.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+                      </svg>
+                      <span id="publish-replay-label">Publish replay</span>
+                    </button>
+                  </div>
+                </details>
               </div>
             </div>
 
             <div class="pane-inner">
-              <div id="replay-bar" class="replay-bar" hidden>
-                <div class="replay-bar-main">
-                  <svg class="replay-icon" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                    <path d="M6.5 9.5 9.5 6.5M7.2 4.8l1.2-1.2a2.5 2.5 0 0 1 3.5 3.5l-1.2 1.2M8.8 11.2l-1.2 1.2a2.5 2.5 0 1 1-3.5-3.5l1.2-1.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
-                  </svg>
-                  <span class="replay-label">Turn replay</span>
-                  <a id="replay-link" href="#" target="_blank" rel="noopener noreferrer" class="replay-url mono-small"></a>
-                </div>
-                <div class="replay-bar-actions">
-                  <span class="copy-wrap">
-                    <button type="button" class="b3-btn b3-btn-raised" data-size="xs" command="--copy" commandfor="replay-url-raw" aria-label="Copy replay URL">
-                      Copy URL
-                    </button>
-                    <span class="copy-tip" role="status"></span>
-                  </span>
-                  <span class="copy-wrap">
-                    <button type="button" class="b3-btn b3-btn-raised" data-size="xs" command="--copy" commandfor="replay-embed-raw" aria-label="Copy replay embed iframe">
-                      Embed
-                    </button>
-                    <span class="copy-tip" role="status"></span>
-                  </span>
-                  <textarea id="replay-url-raw" class="sr-only" readonly tabindex="-1"></textarea>
-                  <textarea id="replay-embed-raw" class="sr-only" readonly tabindex="-1"></textarea>
-                </div>
-              </div>
-
               <div id="report-body" class="report-body">
                 <div id="pr-meta-strip" class="pr-meta-strip" hidden>
                   <div class="pr-meta-top">
@@ -282,7 +269,6 @@
                   </div>
                   <div class="pr-meta-sub">
                     <span id="pr-branch-meta"></span>
-                    <span id="pr-session-meta" class="mono-small"></span>
                   </div>
                 </div>
 
@@ -336,6 +322,22 @@
       </main>
     </div>
   </div>
+
+  <dialog id="webhook-dialog" class="b3-dialog" aria-labelledby="webhook-dialog-title">
+    <div class="dialog-head">
+      <h3 id="webhook-dialog-title" class="pane-heading">GitHub Webhook</h3>
+      <button type="button" id="webhook-dialog-close" class="b3-btn b3-btn-ghost" data-size="xs" data-icon aria-label="Close">×</button>
+    </div>
+    <p class="dialog-copy">
+      Configure a repository webhook for <code>pull_request</code> events signed with <code>X-Hub-Signature-256</code>.
+    </p>
+    <div class="dialog-endpoint">
+      <code id="webhook-endpoint-code">POST /api/webhooks/github</code>
+      <button type="button" id="copy-webhook-btn" class="b3-btn b3-btn-raised" data-size="xs">Copy</button>
+    </div>
+  </dialog>
+
+  <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="true"></div>
 
   <script type="module" src="./app.js"></script>
 </body>

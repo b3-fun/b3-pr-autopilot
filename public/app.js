@@ -13,7 +13,7 @@ const state = {
 };
 
 const els = {
-  modePill: document.getElementById("env-mode-pill"),
+  modeStatus: document.getElementById("env-mode-status"),
   modeDot: document.getElementById("env-mode-dot"),
   modeText: document.getElementById("env-mode-text"),
   ensureBtn: document.getElementById("ensure-harness-btn"),
@@ -24,7 +24,13 @@ const els = {
   historyCount: document.getElementById("history-count"),
   historyFilter: document.getElementById("history-filter"),
   historyList: document.getElementById("history-list"),
-  harnessPills: document.getElementById("harness-pills"),
+  webhookInfoBtn: document.getElementById("webhook-info-btn"),
+  webhookDialog: document.getElementById("webhook-dialog"),
+  webhookDialogClose: document.getElementById("webhook-dialog-close"),
+  copyWebhookBtn: document.getElementById("copy-webhook-btn"),
+  harnessSelect: document.getElementById("harness-select"),
+  focusToggleBtn: document.getElementById("focus-toggle-btn"),
+  focusRow: document.getElementById("focus-row"),
   reviewForm: document.getElementById("review-form"),
   prUrlInput: document.getElementById("pr-url-input"),
   focusInput: document.getElementById("focus-input"),
@@ -34,32 +40,28 @@ const els = {
   bannerTitle: document.getElementById("banner-title"),
   bannerText: document.getElementById("banner-text"),
   bannerClose: document.getElementById("banner-close"),
-  streamStatusPill: document.getElementById("stream-status-pill"),
+  streamStatusText: document.getElementById("stream-status-text"),
   toggleTraceBtn: document.getElementById("toggle-trace-btn"),
   traceDrawer: document.getElementById("trace-drawer"),
   traceIdLabel: document.getElementById("trace-id-label"),
   traceWaterfall: document.getElementById("trace-waterfall"),
-  metricInstance: document.getElementById("metric-instance"),
-  metricWake: document.getElementById("metric-wake"),
-  metricLatency: document.getElementById("metric-latency"),
-  metricCalls: document.getElementById("metric-calls"),
-  metricTokens: document.getElementById("metric-tokens"),
-  metricCost: document.getElementById("metric-cost"),
+  execMetaLine: document.getElementById("exec-meta-line"),
+  metaInstance: document.getElementById("meta-instance"),
+  metaTokens: document.getElementById("meta-tokens"),
+  metaCost: document.getElementById("meta-cost"),
   eventStream: document.getElementById("event-stream"),
   verdictPill: document.getElementById("verdict-pill"),
+  reviewExportMenu: document.getElementById("review-export-menu"),
+  reviewExportTrigger: document.getElementById("review-export-trigger"),
+  copyReplayBtn: document.getElementById("copy-replay-btn"),
   publishReplayBtn: document.getElementById("publish-replay-btn"),
   publishReplayLabel: document.getElementById("publish-replay-label"),
   exportMdBtn: document.getElementById("export-md-btn"),
   exportJsonBtn: document.getElementById("export-json-btn"),
-  replayBar: document.getElementById("replay-bar"),
-  replayLink: document.getElementById("replay-link"),
-  replayUrlRaw: document.getElementById("replay-url-raw"),
-  replayEmbedRaw: document.getElementById("replay-embed-raw"),
   prMetaStrip: document.getElementById("pr-meta-strip"),
   prTitleLink: document.getElementById("pr-title-link"),
   prDiffstat: document.getElementById("pr-diffstat"),
   prBranchMeta: document.getElementById("pr-branch-meta"),
-  prSessionMeta: document.getElementById("pr-session-meta"),
   summarySection: document.getElementById("summary-section"),
   summaryText: document.getElementById("summary-text"),
   testsRunList: document.getElementById("tests-run-list"),
@@ -76,6 +78,7 @@ const els = {
   patchRawCode: document.getElementById("patch-raw-code"),
   patchViewer: document.getElementById("patch-viewer"),
   reportEmpty: document.getElementById("report-empty"),
+  toastRegion: document.getElementById("toast-region"),
 };
 
 // Crisp 12px / 14px inline SVG icons (zero status dots on completed/static states)
@@ -167,6 +170,23 @@ function showBanner(kind, title, text) {
 
 function hideBanner() {
   els.banner.hidden = true;
+}
+
+function toast(message) {
+  if (!els.toastRegion) return;
+  const node = document.createElement("div");
+  node.className = "toast";
+  node.textContent = message;
+  els.toastRegion.appendChild(node);
+  setTimeout(() => {
+    node.style.opacity = "0";
+    node.style.transform = "translateY(6px)";
+    setTimeout(() => node.remove(), 220);
+  }, 2400);
+}
+
+function closeExportMenu() {
+  if (els.reviewExportMenu) els.reviewExportMenu.open = false;
 }
 
 // Theme toggle synced via data-theme and <meta name="color-scheme">
@@ -263,41 +283,33 @@ async function loadSystemInfo() {
   const health = await apiFetch("./healthz");
   if (health.ok) {
     const mode = health.data.mode || "live";
-    els.modeText.textContent = mode === "demo" ? "Demo preview" : "Harness ready";
-    els.modePill.dataset.tone = mode === "demo" ? "warning" : "quiet";
-    if (els.modeDot) {
-      els.modeDot.style.background = mode === "demo" ? "var(--hp4-warm)" : "var(--hp4-live)";
-      els.modeDot.style.boxShadow = mode === "demo" ? "0 0 0 2px var(--hp4-warm-soft)" : "0 0 0 2px var(--hp4-live-soft)";
-    }
+    els.modeText.textContent = mode === "demo" ? "Demo" : "Ready";
+    els.modeStatus.dataset.tone = mode === "demo" ? "warning" : "live";
     if (health.data.default_harness) {
       state.harness = health.data.default_harness;
-      syncStaticHarnessSelection();
+      syncHarnessSelect();
     }
   } else {
     els.modeText.textContent = "Offline";
-    els.modePill.dataset.tone = "error";
-    if (els.modeDot) {
-      els.modeDot.style.background = "var(--hp4-red-500)";
-      els.modeDot.style.boxShadow = "0 0 0 2px var(--hp4-danger-soft)";
-    }
+    els.modeStatus.dataset.tone = "error";
   }
 
   await refreshHarnesses();
 }
 
-function syncStaticHarnessSelection() {
-  els.harnessPills.querySelectorAll("button[data-harness]").forEach((btn) => {
-    const active = btn.dataset.harness === state.harness;
-    btn.classList.toggle("active", active);
-    btn.setAttribute("aria-checked", String(active));
-  });
+function syncHarnessSelect() {
+  if (!els.harnessSelect) return;
+  const hasOption = [...els.harnessSelect.options].some((o) => o.value === state.harness);
+  if (hasOption) {
+    els.harnessSelect.value = state.harness;
+  }
 }
 
 async function refreshHarnesses() {
   const res = await apiFetch("./api/harnesses");
   if (res.ok && Array.isArray(res.data.harnesses) && res.data.harnesses.length > 0) {
     state.harnesses = res.data.harnesses;
-    renderHarnessPills();
+    renderHarnessSelect();
   } else if (!res.ok) {
     showBanner(
       "error",
@@ -307,25 +319,18 @@ async function refreshHarnesses() {
   }
 }
 
-function renderHarnessPills() {
-  els.harnessPills.innerHTML = "";
+function renderHarnessSelect() {
+  if (!els.harnessSelect) return;
+  els.harnessSelect.replaceChildren();
   for (const h of state.harnesses) {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    const active = state.harness === h.kind;
-    btn.className = active ? "active" : "";
-    btn.dataset.harness = h.kind;
-    btn.setAttribute("role", "radio");
-    btn.setAttribute("aria-checked", String(active));
-    btn.title = `${h.name} v${h.default_version}${h.agent_provisioned ? ` · rev ${h.agent_revision}` : " · provisions on first run"}`;
-    btn.textContent = h.kind;
-
-    btn.addEventListener("click", () => {
-      state.harness = h.kind;
-      renderHarnessPills();
-    });
-    els.harnessPills.append(btn);
+    const opt = document.createElement("option");
+    opt.value = h.kind;
+    opt.textContent = h.kind;
+    opt.title = `${h.name} v${h.default_version}${h.agent_provisioned ? ` · rev ${h.agent_revision}` : " · provisions on first run"}`;
+    if (state.harness === h.kind) opt.selected = true;
+    els.harnessSelect.append(opt);
   }
+  syncHarnessSelect();
 }
 
 // History sidebar
@@ -425,7 +430,7 @@ function renderHistoryList() {
     meta.className = "history-meta";
 
     const leftMeta = document.createElement("span");
-    leftMeta.textContent = `${r.harness_kind} · ${r.mode === "fix" ? "Propose fix" : "Review"}`;
+    leftMeta.textContent = `${r.harness_kind} · ${r.mode === "fix" ? "Fix" : "Review"}`;
 
     const rightMeta = document.createElement("span");
     rightMeta.className = "tabular-nums";
@@ -454,6 +459,7 @@ function closeEventStream() {
 
 async function selectReview(id) {
   closeEventStream();
+  closeExportMenu();
   const res = await apiFetch(`./api/reviews/${encodeURIComponent(id)}`);
   if (!res.ok || !res.data.review) return;
 
@@ -580,7 +586,6 @@ function renderActiveReview() {
   renderTelemetry(r);
   renderEventStream(state.activeEvents, false);
   renderTraceWaterfall(r);
-  renderReplayBar(r);
   renderReportContent(r);
 }
 
@@ -588,17 +593,25 @@ function renderReportHeaderAndMeta() {
   const r = state.activeReview;
   if (!r) return;
 
-  // Stream status pill — icon-based, zero status dots
+  // Unboxed inline execution status + duration (e.g. "Completed · 9.49s")
+  const timing = r.timing || {};
+  const elapsedMs = timing.wall_ms ?? timing.harness_ms ?? null;
   const statusMap = {
-    completed: { text: "Completed", tone: "success", icon: "check", spin: false },
-    failed: { text: "Failed", tone: "error", icon: "alert", spin: false },
-    running: { text: "Running", tone: "brand", icon: "spinner", spin: true },
-    queued: { text: "Queued", tone: "brand", icon: "spinner", spin: true },
-    canceled: { text: "Canceled", tone: "quiet", icon: "info", spin: false },
+    completed: { text: "Completed", tone: "success" },
+    failed: { text: "Failed", tone: "error" },
+    running: { text: "Running…", tone: "brand" },
+    queued: { text: "Queued…", tone: "brand" },
+    canceled: { text: "Canceled", tone: "quiet" },
   };
-  setPillContent(els.streamStatusPill, statusMap[r.status] || { text: r.status || "Idle", tone: "quiet" });
+  const st = statusMap[r.status] || { text: r.status || "Idle", tone: "quiet" };
+  els.streamStatusText.dataset.tone = st.tone;
+  els.streamStatusText.textContent =
+    r.status === "completed" && elapsedMs !== null
+      ? `${st.text} · ${formatDuration(elapsedMs)}`
+      : st.text;
 
-  // Verdict pill — icon-based, zero status dots
+  // Verdict pill on Review panel left
+  els.verdictPill.hidden = false;
   if (r.verdict) {
     const verdictMap = {
       approve: { text: "Approved", tone: "success", icon: "check" },
@@ -609,10 +622,16 @@ function renderReportHeaderAndMeta() {
   } else if (r.status === "failed") {
     setPillContent(els.verdictPill, { text: "Failed", tone: "error", icon: "alert" });
   } else {
-    setPillContent(els.verdictPill, statusMap[r.status] || { text: r.status || "—", tone: "quiet" });
+    const pillFallback = {
+      completed: { text: "Completed", tone: "success", icon: "check" },
+      running: { text: "Running", tone: "brand", icon: "spinner", spin: true },
+      queued: { text: "Queued", tone: "brand", icon: "spinner", spin: true },
+      canceled: { text: "Canceled", tone: "quiet", icon: "info" },
+    };
+    setPillContent(els.verdictPill, pillFallback[r.status] || { text: r.status || "—", tone: "quiet" });
   }
 
-  // PR meta strip — diffstat never wraps mid-parenthesis
+  // PR meta strip — concise title + diffstat + quiet branch line
   els.prMetaStrip.hidden = false;
   els.prTitleLink.href = r.pr_url;
   els.prTitleLink.textContent = `${r.repo_slug}#${r.pr_number} · ${r.pr_title || "Loading pull request…"}`;
@@ -620,9 +639,11 @@ function renderReportHeaderAndMeta() {
   els.prDiffstat.textContent = `+${r.additions} / -${r.deletions} · ${r.changed_files} ${fileWord}`;
   const branchText = r.pr_head_ref ? `${r.pr_head_ref} → ${r.pr_base_ref || "main"}` : r.harness_kind;
   els.prBranchMeta.textContent = r.pr_author ? `@${r.pr_author} · ${branchText}` : branchText;
-  els.prSessionMeta.textContent = r.session_id ? r.session_id : r.agent_name;
 
-  // Action buttons
+  // Export menu items
+  els.reviewExportTrigger.setAttribute("aria-disabled", "false");
+  els.copyReplayBtn.disabled = !r.replay_url;
+  els.copyReplayBtn.title = r.replay_url ? r.replay_url : "Publish replay first to generate a shareable link";
   els.publishReplayBtn.disabled = !r.session_id || r.status === "running" || r.status === "queued";
   els.publishReplayLabel.textContent = r.replay_url ? "Republish replay" : "Publish replay";
   els.exportMdBtn.href = `./api/reviews/${encodeURIComponent(r.id)}/export.md`;
@@ -635,6 +656,13 @@ function formatDuration(ms) {
   if (ms === null || ms === undefined || !Number.isFinite(ms)) return "—";
   if (ms >= 1000) return `${(ms / 1000).toFixed(2)}s`;
   return `${Math.round(ms)} ms`;
+}
+
+function formatCompactTokens(total) {
+  const n = Number(total || 0);
+  if (!Number.isFinite(n) || n <= 0) return "0 tokens";
+  if (n >= 1000) return `${(n / 1000).toFixed(1)}k tokens`;
+  return `${n.toLocaleString()} tokens`;
 }
 
 function formatCost(usd) {
@@ -652,13 +680,21 @@ function formatWakeLabel(wokeFrom, status) {
 function renderTelemetry(r) {
   const usage = r.usage || {};
   const timing = r.timing || {};
-  els.metricInstance.textContent = r.instance_key || "—";
-  els.metricWake.textContent = formatWakeLabel(r.woke_from, r.status);
+  const inTok = usage.input_tokens || 0;
+  const outTok = usage.output_tokens || 0;
+  const totalTok = inTok + outTok;
+
+  els.execMetaLine.hidden = false;
+  els.metaInstance.textContent = r.instance_key || "—";
+  els.metaTokens.textContent = formatCompactTokens(totalTok);
+  els.metaCost.textContent = formatCost(usage.cost_usd);
+
   const ms = timing.wall_ms ?? timing.harness_ms ?? null;
-  els.metricLatency.textContent = ms !== null ? formatDuration(ms) : "—";
-  els.metricCalls.textContent = `${usage.tool_calls || 0} / ${usage.model_calls || 0}`;
-  els.metricTokens.textContent = `${(usage.input_tokens || 0).toLocaleString()} / ${(usage.output_tokens || 0).toLocaleString()}`;
-  els.metricCost.textContent = formatCost(usage.cost_usd);
+  const wake = formatWakeLabel(r.woke_from, r.status);
+  els.execMetaLine.title =
+    `Instance: ${r.instance_key || "—"} · Wake: ${wake} · Latency: ${formatDuration(ms)} · ` +
+    `Tools/Models: ${usage.tool_calls || 0}/${usage.model_calls || 0} · ` +
+    `Tokens: ${inTok.toLocaleString()} in / ${outTok.toLocaleString()} out`;
 }
 
 function updateLiveMetersFromEvent(ev) {
@@ -900,6 +936,7 @@ function renderTraceWaterfall(r) {
   if (!hasTrace) {
     els.traceDrawer.hidden = true;
     state.traceOpen = false;
+    els.toggleTraceBtn.setAttribute("aria-pressed", "false");
     return;
   }
 
@@ -936,20 +973,6 @@ function renderTraceWaterfall(r) {
     row.append(name, track, dur);
     els.traceWaterfall.append(row);
   }
-}
-
-function renderReplayBar(r) {
-  if (!r.replay_url) {
-    els.replayBar.hidden = true;
-    return;
-  }
-  els.replayBar.hidden = false;
-  els.replayLink.href = r.replay_url;
-  els.replayLink.textContent = r.replay_url.replace(/^https?:\/\//, "");
-  els.replayLink.title = r.replay_url;
-  els.replayUrlRaw.value = r.replay_url;
-  els.replayEmbedRaw.value =
-    r.replay_embed_html || `<iframe src="${r.replay_url}?embed=1" width="720" height="460" frameborder="0"></iframe>`;
 }
 
 function renderReportContent(r) {
@@ -1151,12 +1174,72 @@ function initInteractions() {
 
   els.historyFilter.addEventListener("input", renderHistoryList);
 
-  // Static harness fallback buttons (before /api/harnesses responds)
-  els.harnessPills.querySelectorAll("button[data-harness]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      state.harness = btn.dataset.harness || "opencode";
-      syncStaticHarnessSelection();
+  // Harness select
+  els.harnessSelect.addEventListener("change", () => {
+    state.harness = els.harnessSelect.value || "opencode";
+  });
+
+  // Optional focus row toggle
+  const syncFocusToggleState = () => {
+    const hasFocus = Boolean(els.focusInput.value.trim());
+    els.focusToggleBtn.dataset.active = String(hasFocus || !els.focusRow.hidden);
+  };
+  els.focusToggleBtn.addEventListener("click", () => {
+    const willOpen = els.focusRow.hidden;
+    els.focusRow.hidden = !willOpen;
+    els.focusToggleBtn.setAttribute("aria-expanded", String(willOpen));
+    syncFocusToggleState();
+    if (willOpen) els.focusInput.focus();
+  });
+  els.focusInput.addEventListener("input", syncFocusToggleState);
+
+  // Webhook info dialog
+  if (els.webhookInfoBtn && els.webhookDialog) {
+    els.webhookInfoBtn.addEventListener("click", () => {
+      if (typeof els.webhookDialog.showModal === "function") {
+        els.webhookDialog.showModal();
+      }
     });
+    els.webhookDialogClose?.addEventListener("click", () => els.webhookDialog.close());
+    els.webhookDialog.addEventListener("click", (ev) => {
+      if (ev.target === els.webhookDialog) els.webhookDialog.close();
+    });
+    els.copyWebhookBtn?.addEventListener("click", async () => {
+      const endpoint = `${window.location.origin}${window.location.pathname.replace(/\/$/, "")}/api/webhooks/github`;
+      try {
+        await navigator.clipboard.writeText(endpoint);
+        toast("Copied webhook endpoint");
+      } catch {
+        toast("Clipboard unavailable");
+      }
+    });
+  }
+
+  // Export menu auto-dismiss on outside click or menu item click
+  els.reviewExportTrigger.addEventListener("click", (ev) => {
+    if (!state.activeReview) {
+      ev.preventDefault();
+    }
+  });
+  document.addEventListener("click", (ev) => {
+    if (els.reviewExportMenu && els.reviewExportMenu.open && !els.reviewExportMenu.contains(ev.target)) {
+      closeExportMenu();
+    }
+  });
+  els.reviewExportMenu?.querySelectorAll(".b3-menu-item").forEach((item) => {
+    item.addEventListener("click", () => closeExportMenu());
+  });
+
+  // Copy replay URL from Export menu
+  els.copyReplayBtn.addEventListener("click", async () => {
+    const url = state.activeReview?.replay_url;
+    if (!url) return;
+    try {
+      await navigator.clipboard.writeText(url);
+      toast("Copied replay URL");
+    } catch {
+      toast("Clipboard copy unavailable");
+    }
   });
 
   // Mode toggle
@@ -1186,6 +1269,7 @@ function initInteractions() {
   els.toggleTraceBtn.addEventListener("click", () => {
     state.traceOpen = !state.traceOpen;
     els.traceDrawer.hidden = !state.traceOpen;
+    els.toggleTraceBtn.setAttribute("aria-pressed", String(state.traceOpen));
   });
 
   // Provision harness button
@@ -1199,7 +1283,7 @@ function initInteractions() {
       body: JSON.stringify({ harness_kind: state.harness }),
     });
     els.ensureBtn.disabled = false;
-    els.ensureLabel.textContent = "Provision harness";
+    els.ensureLabel.textContent = "Provision";
     if (res.ok) {
       showBanner(
         "ok",
@@ -1236,7 +1320,7 @@ function initInteractions() {
       }),
     });
     els.launchBtn.disabled = false;
-    els.launchBtnLabel.textContent = "Run harness";
+    els.launchBtnLabel.textContent = "Run";
 
     if (!res.ok) {
       showBanner("error", "Could not start review", res.data.error || "Check the pull request URL.");
@@ -1276,8 +1360,7 @@ function initInteractions() {
     state.activeReview = res.data.review;
     upsertHistoryItem(res.data.review);
     renderReportHeaderAndMeta();
-    renderReplayBar(res.data.review);
-    showBanner("ok", "Replay published", `Shareable replay URL is live at ${res.data.replay.url}`);
+    toast("Replay published — link ready in Export");
   });
 
   // JSON export
@@ -1292,7 +1375,7 @@ function initInteractions() {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   });
 
-  // Keyboard shortcuts (`/` or Cmd/Ctrl+K focuses PR input, Escape closes sidebar)
+  // Keyboard shortcuts (`/` or Cmd/Ctrl+K focuses PR input, Escape closes sidebar/menus)
   document.addEventListener("keydown", (ev) => {
     const tag = document.activeElement?.tagName;
     if ((ev.key === "/" && tag !== "INPUT" && tag !== "TEXTAREA") || ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "k")) {
@@ -1301,6 +1384,7 @@ function initInteractions() {
       els.prUrlInput.select();
     } else if (ev.key === "Escape") {
       els.sidebar.classList.remove("open");
+      closeExportMenu();
     }
   });
 }
