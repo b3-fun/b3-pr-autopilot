@@ -40,24 +40,21 @@ function extractFencedJsonBlocks(text: string): string[] {
   return blocks;
 }
 
-function extractTrailingJsonObject(text: string): string | null {
+export function extractTrailingJsonObject(text: string): string | null {
   const lastBrace = text.lastIndexOf("}");
   if (lastBrace === -1) return null;
   let depth = 0;
   let inString = false;
-  let escaped = false;
   for (let i = lastBrace; i >= 0; i--) {
     const ch = text[i];
-    if (escaped) {
-      escaped = false;
-      continue;
-    }
-    if (ch === "\\" && inString) {
-      escaped = true;
-      continue;
-    }
     if (ch === '"') {
-      inString = !inString;
+      let backslashes = 0;
+      for (let j = i - 1; j >= 0 && text[j] === "\\"; j--) {
+        backslashes++;
+      }
+      if (backslashes % 2 === 0) {
+        inString = !inString;
+      }
       continue;
     }
     if (inString) continue;

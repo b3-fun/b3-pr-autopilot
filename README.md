@@ -2,6 +2,7 @@
 
 **Managed coding harness PR reviewer and patch proposer on B3IQ.** Runs headless `opencode`, `codex`, `pi`, or `claude-code` agents via B3IQ `/v1/agents` with built-in B3IQ MCP tools, inspects live GitHub pull requests, streams turn tool calls & diffs over SSE, publishes shareable terminal replays, and supports GitHub HMAC webhooks.
 
+<p>
 <a href="https://b3iq.org/deploy?repo=https://github.com/b3-fun/b3-pr-autopilot">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./assets/deploy-on-b3iq-dark.svg">
@@ -9,6 +10,17 @@
     <img alt="Deploy on B3IQ" src="./assets/deploy-on-b3iq-dark.svg" height="38">
   </picture>
 </a>
+&nbsp;
+<a href="https://pr-autopilot.b3iq.app">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/try-live-demo-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="./assets/try-live-demo-light.svg">
+    <img alt="Try Live Demo" src="./assets/try-live-demo-dark.svg" height="38">
+  </picture>
+</a>
+</p>
+
+> **Try it live:** [pr-autopilot.b3iq.app](https://pr-autopilot.b3iq.app) · **Browse all templates:** [b3iq.org/platform/templates](https://b3iq.org/platform/templates)
 
 <br/>
 

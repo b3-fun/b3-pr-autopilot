@@ -71,6 +71,7 @@ export class ReviewOrchestrator {
   private readonly b3iq: B3IQClient;
   private readonly listeners = new Map<string, Set<StreamListener>>();
   private readonly activeRuns = new Map<string, { promise: Promise<void>; controller: AbortController }>();
+  private readonly deletedIds = new Set<string>();
 
   constructor(config: AppConfig, store: ReviewStore, b3iq?: B3IQClient) {
     this.config = config;
@@ -105,10 +106,30 @@ export class ReviewOrchestrator {
     }
   }
 
-  private recordEvent(reviewId: string, event: Omit<HarnessEventRecord, "seq">): HarnessEventRecord {
+  private recordEvent(reviewId: string, event: Omit<HarnessEventRecord, "seq">): HarnessEventRecord | null {
+    if (this.deletedIds.has(reviewId)) return null;
     const saved = this.store.appendEvent(reviewId, event);
+    if (!saved) return null;
     this.emit(reviewId, { event: "harness", data: saved });
     return saved;
+  }
+
+  async cancelReview(reviewId: string): Promise<void> {
+    this.deletedIds.add(reviewId);
+    const active = this.activeRuns.get(reviewId);
+    if (active) {
+      active.controller.abort();
+      await Promise.race([
+        active.promise.catch(() => undefined),
+        new Promise<void>((resolve) => setTimeout(resolve, 3000)),
+      ]);
+      this.activeRuns.delete(reviewId);
+    }
+    this.listeners.delete(reviewId);
+  }
+
+  clearDeletedFlag(reviewId: string): void {
+    this.deletedIds.delete(reviewId);
   }
 
   async listHarnesses(signal?: AbortSignal): Promise<{
@@ -117,6 +138,9 @@ export class ReviewOrchestrator {
     mode: "demo" | "live";
     default_harness: HarnessKind;
     default_model: string;
+    harnesses_enabled?: boolean;
+    fallback_mode?: string;
+    notice?: string;
   }> {
     if (this.config.demoMode) {
       const demoAgents: B3IQAgentResponse[] = [
@@ -157,10 +181,47 @@ export class ReviewOrchestrator {
       };
     }
 
-    const [catalog, agents] = await Promise.all([
-      this.b3iq.listHarnessKinds(signal),
-      this.b3iq.listAgents(signal),
-    ]);
+    let catalog: B3IQHarnessKindResponse[];
+    let agents: B3IQAgentResponse[];
+    try {
+      [catalog, agents] = await Promise.all([
+        this.b3iq.listHarnessKinds(signal),
+        this.b3iq.listAgents(signal),
+      ]);
+    } catch (err) {
+      if (err instanceof B3IQError && (err.status === 403 || err.status === 404)) {
+        const fallbackHarnesses: HarnessCatalogEntry[] = HARNESS_ORDER.map((kind) => {
+          const meta = HARNESS_LABELS[kind];
+          const agentName = agentNameForHarness(kind, this.config.defaultHarness, this.config.defaultAgentName);
+          return {
+            kind,
+            name: meta.name,
+            driver: "native",
+            available: false,
+            default_version: meta.defaultVersion,
+            versions: [meta.defaultVersion],
+            modes: ["api"],
+            auth_node: meta.authNode,
+            auth_key: true,
+            agent_name: agentName,
+            agent_provisioned: false,
+            agent_revision: null,
+            instances: 0,
+          };
+        });
+        return {
+          harnesses: fallbackHarnesses,
+          agents: [],
+          mode: "live",
+          default_harness: this.config.defaultHarness,
+          default_model: this.config.defaultModel,
+          harnesses_enabled: false,
+          fallback_mode: "direct-inference",
+          notice: "Managed agent harnesses disabled for this org — falling back to direct inference",
+        };
+      }
+      throw err;
+    }
 
     const catalogMap = new Map<string, B3IQHarnessKindResponse>(catalog.map((c) => [c.kind, c]));
     const agentByName = new Map<string, B3IQAgentResponse>(agents.map((a) => [a.name, a]));
@@ -199,6 +260,7 @@ export class ReviewOrchestrator {
       mode: "live",
       default_harness: this.config.defaultHarness,
       default_model: this.config.defaultModel,
+      harnesses_enabled: true,
     };
   }
 
@@ -231,20 +293,33 @@ export class ReviewOrchestrator {
       };
     }
 
-    const res = await this.b3iq.ensureHarnessAgent(
-      {
-        name,
-        harnessKind,
-        model,
-        permissions: input.permissions ?? "auto",
-        providerConnection: input.provider_connection?.trim() || this.config.providerConnection || undefined,
-        providerName: input.provider?.trim() || this.config.providerName,
-        providerModel: this.config.providerModel || undefined,
-        instructions: REVIEWER_INSTRUCTIONS,
-      },
-      signal,
-    );
-    return { ...res, mode: "live" };
+    try {
+      const res = await this.b3iq.ensureHarnessAgent(
+        {
+          name,
+          harnessKind,
+          model,
+          permissions: input.permissions ?? "auto",
+          providerConnection: input.provider_connection?.trim() || this.config.providerConnection || undefined,
+          providerName: input.provider?.trim() || this.config.providerName,
+          providerModel: this.config.providerModel || undefined,
+          instructions: REVIEWER_INSTRUCTIONS,
+        },
+        signal,
+      );
+      return { ...res, mode: "live" };
+    } catch (err) {
+      if (err instanceof B3IQError && (err.status === 403 || err.status === 404)) {
+        throw new B3IQError(
+          "Managed agent harnesses disabled for this org — falling back to direct inference",
+          err.status,
+          "harnesses_disabled",
+          "PR reviews will automatically run via direct b3os/default inference.",
+          err.requestId,
+        );
+      }
+      throw err;
+    }
   }
 
   startReview(input: StartReviewInput): ReviewRecord {
@@ -467,21 +542,30 @@ export class ReviewOrchestrator {
         summary: `Loaded "${prCtx.title}" (+${prCtx.additions}/-${prCtx.deletions} across ${prCtx.changed_files} file${prCtx.changed_files === 1 ? "" : "s"})`,
       });
 
-      // Step 2: Ensure B3IQ Managed Harness agent exists
+      // Step 2: Ensure B3IQ Managed Harness agent exists (gracefully fall back to direct inference on 403/404)
       this.recordEvent(reviewId, {
         type: "autopilot.harness.ensure",
         ts: new Date().toISOString(),
         summary: `Ensuring B3IQ harness agent "${current.agent_name}" (${current.harness_kind})`,
       });
 
-      const ensured = await this.ensureHarness(
-        {
-          name: current.agent_name,
-          harness_kind: current.harness_kind,
-          model: current.model,
-        },
-        signal,
-      );
+      let ensured: { agent: B3IQAgentResponse; action: "created" | "updated"; mode: "demo" | "live" } | null = null;
+      try {
+        ensured = await this.ensureHarness(
+          {
+            name: current.agent_name,
+            harness_kind: current.harness_kind,
+            model: current.model,
+          },
+          signal,
+        );
+      } catch (err) {
+        if (err instanceof B3IQError && (err.status === 403 || err.status === 404)) {
+          await this.executeDirectInferenceReview(reviewId, current, prCtx, startTs, signal);
+          return;
+        }
+        throw err;
+      }
 
       this.recordEvent(reviewId, {
         type: "autopilot.harness.ready",
@@ -493,17 +577,26 @@ export class ReviewOrchestrator {
       const { text, context } = buildTurnPayload(prCtx, current.mode, current.focus);
       const conversationId = `pr-${prCtx.number}-${current.id}`;
 
-      const streamResult = await this.b3iq.sendHarnessTurnStream({
-        agentName: current.agent_name,
-        instanceKey: current.instance_key,
-        text,
-        conversation: conversationId,
-        context,
-        signal,
-        onEvent: (ev) => {
-          this.recordEvent(reviewId, ev);
-        },
-      });
+      let streamResult;
+      try {
+        streamResult = await this.b3iq.sendHarnessTurnStream({
+          agentName: current.agent_name,
+          instanceKey: current.instance_key,
+          text,
+          conversation: conversationId,
+          context,
+          signal,
+          onEvent: (ev) => {
+            this.recordEvent(reviewId, ev);
+          },
+        });
+      } catch (err) {
+        if (err instanceof B3IQError && (err.status === 403 || err.status === 404)) {
+          await this.executeDirectInferenceReview(reviewId, current, prCtx, startTs, signal);
+          return;
+        }
+        throw err;
+      }
 
       // Step 4: Fetch turn trace timeline if session_id is available
       let trace: TurnTrace | null = null;
@@ -566,6 +659,7 @@ export class ReviewOrchestrator {
         this.emit(reviewId, { event: "review.completed", data: completed });
       }
     } catch (err) {
+      if (this.deletedIds.has(reviewId)) return;
       const errorMessage = err instanceof Error ? err.message : String(err);
       const errorCode =
         err instanceof B3IQError
@@ -592,6 +686,89 @@ export class ReviewOrchestrator {
       if (failed) {
         this.emit(reviewId, { event: "review.failed", data: failed });
       }
+    }
+  }
+
+  private async executeDirectInferenceReview(
+    reviewId: string,
+    current: ReviewRecord,
+    prCtx: PrContext,
+    startTs: number,
+    signal: AbortSignal,
+  ): Promise<void> {
+    this.recordEvent(reviewId, {
+      type: "autopilot.harness.fallback",
+      ts: new Date().toISOString(),
+      summary: "Managed agent harnesses disabled for this org — falling back to direct inference",
+    });
+
+    const { text, context } = buildTurnPayload(prCtx, current.mode, current.focus);
+    const contextBlock = context
+      .map((item) => `<b3os-context source="${item.source}">\n${item.text}\n</b3os-context>`)
+      .join("\n\n");
+
+    const modelStart = Date.now();
+    const completion = await this.b3iq.chatCompletion(
+      [
+        { role: "system", content: REVIEWER_INSTRUCTIONS },
+        { role: "user", content: `${text}\n\n${contextBlock}` },
+      ],
+      {
+        model: current.model || this.config.defaultModel,
+        temperature: 0.1,
+        max_tokens: 4096,
+        signal,
+      },
+    );
+    const modelMs = Date.now() - modelStart;
+    const wallMs = Date.now() - startTs;
+
+    this.recordEvent(reviewId, {
+      type: "harness.model.completed",
+      ts: new Date().toISOString(),
+      model: completion.model,
+      duration_ms: modelMs,
+      input_tokens: completion.usage.prompt_tokens,
+      output_tokens: completion.usage.completion_tokens,
+      cost_usd: 0,
+      summary: `Direct inference ${completion.model} (${completion.usage.prompt_tokens} in / ${completion.usage.completion_tokens} out)`,
+    });
+
+    this.recordEvent(reviewId, {
+      type: "harness.turn.completed",
+      ts: new Date().toISOString(),
+      duration_ms: wallMs,
+      summary: `Direct inference completed in ${(wallMs / 1000).toFixed(1)}s`,
+    });
+
+    const parsed = parseReviewOutput(completion.content);
+    const completed = this.store.updateReview(reviewId, {
+      status: "completed",
+      model: completion.model,
+      verdict: parsed.verdict,
+      summary: parsed.summary,
+      findings: parsed.findings,
+      patch_diff: parsed.patch_diff,
+      raw_output: completion.content,
+      tests_run: parsed.tests_run,
+      usage: {
+        input_tokens: completion.usage.prompt_tokens,
+        output_tokens: completion.usage.completion_tokens,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+        reasoning_tokens: 0,
+        cost_usd: 0,
+        model_calls: 1,
+        tool_calls: 0,
+      },
+      timing: {
+        model_ms: modelMs,
+        wall_ms: wallMs,
+      },
+      completed_at: new Date().toISOString(),
+    });
+    if (completed) {
+      this.emit(reviewId, { event: "review.completed", data: completed });
     }
   }
 

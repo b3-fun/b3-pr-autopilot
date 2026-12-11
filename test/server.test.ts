@@ -6,11 +6,12 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import { createApp } from "../src/app.ts";
+import { B3IQClient, B3IQError } from "../src/b3iq.ts";
 import { loadConfig } from "../src/config.ts";
 import { ReviewStore } from "../src/db.ts";
 import { parsePrUrl, verifyGitHubSignature } from "../src/github.ts";
 import { ReviewOrchestrator } from "../src/orchestrator.ts";
-import { parseReviewOutput } from "../src/parser.ts";
+import { extractTrailingJsonObject, parseReviewOutput } from "../src/parser.ts";
 import type { ReviewRecord } from "../src/types.ts";
 
 interface MockServerHandle {
@@ -106,6 +107,38 @@ describe("PR Autopilot unit helpers", () => {
     assert.equal(parsed.findings[1].severity, "warning");
     assert.match(parsed.patch_diff, /^diff --git a\/src\/users\.ts/);
     assert.deepEqual(parsed.tests_run, ["npm test"]);
+  });
+
+  it("extracts trailing JSON containing escaped quotes and braces without corrupting scan", () => {
+    const payload = {
+      verdict: "request_changes",
+      summary: 'Found unescaped quote in template "{foo}" and backslash \\"bar\\" handling.',
+      findings: [
+        {
+          severity: "critical",
+          title: 'Use "prepared" statements',
+          file: "src/users.ts",
+          line: 13,
+          explanation: 'Code does `const s = "a { b } \\"c\\"";` which breaks parser.',
+          suggestion: 'Replace with `stmt.run("safe")` and avoid trailing backslash \\',
+        },
+      ],
+      patch: "",
+      tests_run: [],
+    };
+    const raw = `Here is my review after checking {some prose braces}:\n${JSON.stringify(payload)}`;
+    const extracted = extractTrailingJsonObject(raw);
+    assert.equal(extracted, JSON.stringify(payload));
+
+    const parsed = parseReviewOutput(raw);
+    assert.equal(parsed.verdict, "request_changes");
+    assert.equal(parsed.findings.length, 1);
+    assert.equal(parsed.findings[0].title, 'Use "prepared" statements');
+  });
+
+  it("falls back to B3OS_API_KEY in loadConfig", () => {
+    const cfg = loadConfig({ B3OS_API_KEY: "b3os_secret_key" });
+    assert.equal(cfg.b3iqApiKey, "b3os_secret_key");
   });
 });
 
@@ -619,7 +652,10 @@ describe("PR Autopilot HTTP API & B3IQ Harness Integration", () => {
     assert.equal(auth.profiles.default.type, "node");
     assert.equal(auth.profiles.default.model, "b3os/default");
     const mcp = harnessBody.mcp as { b3os: { toolsets: string[] } };
-    assert.deepEqual(mcp.b3os.toolsets, ["vision", "infer"]);
+    assert.deepEqual(mcp.b3os.toolsets, ["infer"]);
+
+    const fav = await app.request("/favicon.ico");
+    assert.equal(fav.status, 204);
 
     // Verify pi harness without provider connection fails with crisp 422
     const piRes = await app.request("/api/harnesses/ensure", {
@@ -830,6 +866,132 @@ describe("PR Autopilot HTTP API & B3IQ Harness Integration", () => {
       await offlineOrch.shutdown();
       offlineStore.close();
       rmSync(offlineDir, { recursive: true, force: true });
+    }
+  });
+
+  it("retries transient 429/503, skips 403/404, omits Bearer in-sandbox on /v1/agents, and falls back to direct inference", async () => {
+    let agentListAttempts = 0;
+    let retryTestCalls = 0;
+    const seenAgentAuth: Array<string | undefined> = [];
+
+    const fallbackServer = http.createServer(async (req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      res.setHeader("Connection", "close");
+      if (url.pathname === "/v1/agents/sessions/ses_busy/cancel") {
+        res.writeHead(429, { "Content-Type": "application/json", "Retry-After": "0" });
+        res.end(JSON.stringify({ error: { code: "concurrency_limited", message: "max runs active" } }));
+        return;
+      }
+      if (url.pathname === "/v1/agents/harnesses" || url.pathname === "/v1/agents" || url.pathname.startsWith("/v1/agents/")) {
+        seenAgentAuth.push(req.headers.authorization);
+        agentListAttempts += 1;
+        res.writeHead(403, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: { code: "feature_disabled", message: "Harnesses disabled for org" } }));
+        return;
+      }
+      if (url.pathname === "/v1/infer/chat/completions") {
+        retryTestCalls += 1;
+        if (retryTestCalls === 1) {
+          res.writeHead(503, { "Content-Type": "application/json", "Retry-After": "0" });
+          res.end(JSON.stringify({ error: { code: "node_unavailable", message: "warming" } }));
+          return;
+        }
+        if (retryTestCalls === 2) {
+          res.writeHead(429, { "Content-Type": "application/json", "Retry-After": "0" });
+          res.end(JSON.stringify({ error: { code: "concurrency_limited", message: "busy" } }));
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            model: "b3os/default",
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    verdict: "request_changes",
+                    summary: "Direct inference fallback caught SQL injection.",
+                    findings: [
+                      {
+                        severity: "critical",
+                        title: "SQL injection",
+                        file: "src/users.ts",
+                        line: 13,
+                        explanation: "Interpolated SQL query.",
+                        suggestion: "Use bound parameters.",
+                      },
+                    ],
+                    patch: "",
+                    tests_run: [],
+                  }),
+                },
+              },
+            ],
+            usage: { prompt_tokens: 210, completion_tokens: 80 },
+          }),
+        );
+        return;
+      }
+      res.writeHead(404, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: { code: "not_found", message: "missing" } }));
+    });
+
+    const handle = await listenServer(fallbackServer);
+    const fbDir = mkdtempSync(path.join(tmpdir(), "b3-pr-autopilot-fb-"));
+    const fbConfig = loadConfig({
+      DATA_DIR: fbDir,
+      B3IQ_API_URL: handle.url,
+      B3IQ_API_KEY: "in-sandbox",
+      GITHUB_API_URL: githubMock.url,
+      DEMO_MODE: "0",
+    });
+    const fbStore = new ReviewStore(fbConfig.dbPath);
+    const fbClient = new B3IQClient(fbConfig, { retryDelaysMs: [0, 0, 0] });
+    const fbOrch = new ReviewOrchestrator(fbConfig, fbStore, fbClient);
+    const fbApp = createApp(fbConfig, fbStore, fbOrch);
+
+    try {
+      // GET /api/harnesses returns 200 with harnesses_enabled: false instead of 502
+      const hRes = await fbApp.request("/api/harnesses");
+      assert.equal(hRes.status, 200);
+      const hJson = (await hRes.json()) as { harnesses_enabled: boolean; notice: string };
+      assert.equal(hJson.harnesses_enabled, false);
+      assert.match(hJson.notice, /falling back to direct inference/i);
+      // 403 must NOT be retried (at most 1 attempt per parallel call)
+      assert.ok(agentListAttempts >= 1 && agentListAttempts <= 2);
+      // Placeholder "in-sandbox" must NOT be sent on /v1/agents*
+      assert.ok(seenAgentAuth.every((h) => h === undefined));
+
+      // Launching a PR review gracefully falls back to direct inference & retries 503 + 429
+      const launch = await fbApp.request("/api/reviews", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pr_url: "https://github.com/acme/api-server/pull/123" }),
+      });
+      assert.equal(launch.status, 201);
+      const { review } = (await launch.json()) as { review: ReviewRecord };
+      const finished = await fbOrch.waitForReview(review.id);
+      assert.ok(finished);
+      assert.equal(finished.status, "completed");
+      assert.equal(finished.verdict, "request_changes");
+      assert.match(finished.summary, /Direct inference fallback/);
+      assert.equal(retryTestCalls, 3);
+
+      // Exhausted 429 concurrency_limited surfaces clear human-readable text
+      await assert.rejects(
+        () => fbClient.cancelSession("ses_busy"),
+        (err: unknown) => {
+          assert.ok(err instanceof B3IQError);
+          assert.equal(err.status, 429);
+          assert.match(err.message, /concurrency limit/i);
+          return true;
+        },
+      );
+    } finally {
+      await fbOrch.shutdown();
+      fbStore.close();
+      await handle.close();
+      rmSync(fbDir, { recursive: true, force: true });
     }
   });
 });

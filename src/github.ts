@@ -114,20 +114,40 @@ export async function fetchPullRequest(
   const prEndpoint = `${base}/repos/${encodeURIComponent(pr.owner)}/${encodeURIComponent(pr.repo)}/pulls/${pr.number}`;
   const filesEndpoint = `${prEndpoint}/files?per_page=50`;
 
-  const [metaRes, diffRes, filesRes] = await Promise.all([
-    fetch(prEndpoint, {
-      headers: buildGitHubHeaders("application/vnd.github+json", options.githubToken),
-      signal: options.signal,
-    }),
-    fetch(prEndpoint, {
-      headers: buildGitHubHeaders("application/vnd.github.v3.diff", options.githubToken),
-      signal: options.signal,
-    }),
-    fetch(filesEndpoint, {
-      headers: buildGitHubHeaders("application/vnd.github+json", options.githubToken),
-      signal: options.signal,
-    }).catch(() => null),
-  ]);
+  let metaRes: Response;
+  let diffRes: Response;
+  let filesRes: Response | null;
+  try {
+    [metaRes, diffRes, filesRes] = await Promise.all([
+      fetch(prEndpoint, {
+        headers: buildGitHubHeaders("application/vnd.github+json", options.githubToken),
+        signal: options.signal,
+      }),
+      fetch(prEndpoint, {
+        headers: buildGitHubHeaders("application/vnd.github.v3.diff", options.githubToken),
+        signal: options.signal,
+      }),
+      fetch(filesEndpoint, {
+        headers: buildGitHubHeaders("application/vnd.github+json", options.githubToken),
+        signal: options.signal,
+      }).catch(() => null),
+    ]);
+  } catch (err) {
+    if (options.signal?.aborted) {
+      throw new GitHubError("GitHub pull request fetch was canceled.", 499, "github_aborted");
+    }
+    if (base.includes("api.github.com")) {
+      const fallback = await fetchPullRequestFromPatch(pr, options);
+      if (fallback) return fallback;
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new GitHubError(
+      `Unable to reach GitHub API for ${pr.slug}#${pr.number}: ${msg}`,
+      502,
+      "github_network_error",
+      "Check outbound connectivity to api.github.com and github.com.",
+    );
+  }
 
   if (!metaRes.ok) {
     const bodyText = await metaRes.text().catch(() => "");
@@ -141,7 +161,7 @@ export async function fetchPullRequest(
           : "If this is a private repository, configure GITHUB_TOKEN or a Vault secret.",
       );
     }
-    if (metaRes.status === 403 && bodyText.toLowerCase().includes("rate limit")) {
+    if (metaRes.status === 429 || (metaRes.status === 403 && bodyText.toLowerCase().includes("rate limit"))) {
       if (base.includes("api.github.com")) {
         const fallback = await fetchPullRequestFromPatch(pr, options);
         if (fallback) return fallback;
@@ -174,8 +194,24 @@ export async function fetchPullRequest(
   };
 
   let rawDiff = "";
+  let patchFallbackCtx: PrContext | null = null;
   if (diffRes.ok) {
     rawDiff = await diffRes.text();
+  } else if (diffRes.status === 403 || diffRes.status === 429) {
+    const diffErrBody = await diffRes.text().catch(() => "");
+    if (base.includes("api.github.com")) {
+      patchFallbackCtx = await fetchPullRequestFromPatch(pr, options);
+    }
+    if (patchFallbackCtx) {
+      rawDiff = patchFallbackCtx.diff;
+    } else {
+      throw new GitHubError(
+        `GitHub API rate limit or access restriction while fetching diff for ${pr.slug}#${pr.number} (HTTP ${diffRes.status}).`,
+        diffRes.status === 403 && diffErrBody.toLowerCase().includes("rate limit") ? 429 : diffRes.status,
+        "github_rate_limited",
+        "Set GITHUB_TOKEN to increase the GitHub API rate limit from 60 to 5,000 requests/hour.",
+      );
+    }
   } else {
     throw new GitHubError(
       `Failed to fetch unified diff for ${pr.slug}#${pr.number} (HTTP ${diffRes.status}).`,

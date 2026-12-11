@@ -44,7 +44,7 @@ export function loadConfig(
     env.B3OS_API_URL?.trim() ||
     "http://127.0.0.1:7700"
   ).replace(/\/+$/, "");
-  const b3iqApiKey = env.B3IQ_API_KEY?.trim() || "";
+  const b3iqApiKey = env.B3IQ_API_KEY?.trim() || env.B3OS_API_KEY?.trim() || "";
   const defaultHarness = normalizeHarnessKind(env.DEFAULT_HARNESS?.trim(), "opencode");
   const defaultAgentName = env.DEFAULT_AGENT_NAME?.trim() || "pr-autopilot-reviewer";
   const defaultModel =

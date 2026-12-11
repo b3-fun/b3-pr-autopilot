@@ -207,10 +207,16 @@ export function createApp(
     return c.body(md);
   });
 
-  // Delete a persisted review
-  app.delete("/api/reviews/:id", (c) => {
+  // Delete a persisted review (cancel any active run first)
+  app.delete("/api/reviews/:id", async (c) => {
     const id = c.req.param("id");
-    const deleted = store.deleteReview(id);
+    await orchestrator.cancelReview(id);
+    let deleted = false;
+    try {
+      deleted = store.deleteReview(id);
+    } finally {
+      orchestrator.clearDeletedFlag(id);
+    }
     if (!deleted) {
       return c.json({ error: `Review "${id}" not found.`, code: "review_not_found" }, 404);
     }
@@ -411,6 +417,9 @@ export function createApp(
       return c.json(mapped.body, mapped.status as 400 | 500 | 502 | 503);
     }
   });
+
+  // Favicon route to prevent 404 browser console errors
+  app.get("/favicon.ico", (c) => c.body(null, 204));
 
   // Static UI assets served with private, no-cache headers
   for (const [routePath, meta] of Object.entries(STATIC_FILES)) {

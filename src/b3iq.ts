@@ -114,6 +114,59 @@ export const HARNESS_DEFAULT_EGRESS = [
   "files.pythonhosted.org",
 ];
 
+const TRANSIENT_RETRY_STATUSES = new Set([429, 503]);
+const DEFAULT_RETRY_DELAYS_MS = [1500, 3000, 5000];
+const MAX_RETRY_AFTER_MS = 6000;
+
+function parseRetryAfterMs(headerVal: string | null): number | null {
+  if (!headerVal) return null;
+  const trimmed = headerVal.trim();
+  if (!trimmed) return null;
+  const asNum = Number(trimmed);
+  if (Number.isFinite(asNum) && asNum >= 0) {
+    return Math.min(MAX_RETRY_AFTER_MS, Math.max(0, Math.round(asNum * 1000)));
+  }
+  const parsedDate = Date.parse(trimmed);
+  if (Number.isFinite(parsedDate)) {
+    return Math.min(MAX_RETRY_AFTER_MS, Math.max(0, parsedDate - Date.now()));
+  }
+  return null;
+}
+
+function sleepMs(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason ?? new Error("aborted"));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason ?? new Error("aborted"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function formatErrorMessage(status: number, code: string, message: string): string {
+  const lowCode = code.toLowerCase();
+  const lowMsg = message.toLowerCase();
+  if (status === 429 && (lowCode.includes("concurrency") || lowMsg.includes("concurrency"))) {
+    return `Sandbox concurrency limit reached (${message}). Wait for an active run to finish and retry.`;
+  }
+  if (status === 429 && (lowCode.includes("rate") || lowMsg.includes("rate"))) {
+    return `B3IQ rate limit reached (${message}). Retry in a few seconds.`;
+  }
+  if (status === 503 && (lowCode.includes("node_unavailable") || lowCode.includes("unavailable"))) {
+    return `B3IQ compute node temporarily unavailable (${message}). Please retry shortly.`;
+  }
+  return message;
+}
+
 function extractErrorDetails(status: number, rawBody: string, requestId?: string): B3IQError {
   try {
     const parsed = JSON.parse(rawBody) as {
@@ -123,19 +176,22 @@ function extractErrorDetails(status: number, rawBody: string, requestId?: string
       hint?: string;
     };
     const errObj = typeof parsed.error === "object" && parsed.error !== null ? parsed.error : null;
-    const message =
+    const rawMessage =
       errObj?.message ||
       (typeof parsed.error === "string" ? parsed.error : "") ||
       parsed.message ||
       `B3IQ API request failed with HTTP ${status}`;
     const code = errObj?.code || errObj?.type || parsed.code || `http_${status}`;
     const hint = errObj?.hint || parsed.hint;
+    const message = formatErrorMessage(status, code, rawMessage);
     return new B3IQError(message, status, code, hint, requestId);
   } catch {
+    const code = `http_${status}`;
+    const rawMessage = rawBody.trim().slice(0, 300) || `B3IQ API request failed with HTTP ${status}`;
     return new B3IQError(
-      rawBody.trim().slice(0, 300) || `B3IQ API request failed with HTTP ${status}`,
+      formatErrorMessage(status, code, rawMessage),
       status,
-      `http_${status}`,
+      code,
       undefined,
       requestId,
     );
@@ -178,7 +234,7 @@ export function buildAgentDefinition(opts: EnsureAgentOptions): Record<string, u
     mode: "api",
     mcp: {
       b3os: {
-        toolsets: ["vision", "infer"],
+        toolsets: ["infer"],
       },
     },
     instructions: opts.instructions,
@@ -223,18 +279,56 @@ export function agentNameForHarness(
 export class B3IQClient {
   private readonly baseUrl: string;
   private readonly apiKey: string;
+  private readonly retryDelaysMs: number[];
 
-  constructor(config: Pick<AppConfig, "b3iqApiUrl" | "b3iqApiKey">) {
+  constructor(
+    config: Pick<AppConfig, "b3iqApiUrl" | "b3iqApiKey">,
+    opts: { retryDelaysMs?: number[] } = {},
+  ) {
     this.baseUrl = config.b3iqApiUrl.replace(/\/+$/, "");
-    this.apiKey = config.b3iqApiKey;
+    this.apiKey = config.b3iqApiKey.trim();
+    this.retryDelaysMs = opts.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS;
   }
 
-  private headers(extra: Record<string, string> = {}): Record<string, string> {
+  private headers(extra: Record<string, string> = {}, forInfer = false): Record<string, string> {
     const out: Record<string, string> = { ...extra };
-    if (this.apiKey) {
+    if (this.apiKey && this.apiKey !== "in-sandbox") {
       out.Authorization = `Bearer ${this.apiKey}`;
+    } else if (forInfer) {
+      out.Authorization = "Bearer in-sandbox";
     }
     return out;
+  }
+
+  private async fetchWithRetry(
+    url: string,
+    init: RequestInit,
+    signal?: AbortSignal,
+  ): Promise<Response> {
+    const maxRetries = this.retryDelaysMs.length;
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      let res: Response;
+      try {
+        res = await fetch(url, { ...init, signal });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new B3IQError(
+          `Unable to reach B3IQ gateway at ${this.baseUrl}: ${msg}`,
+          503,
+          "b3iq_unreachable",
+          "Check B3IQ_API_URL (default http://127.0.0.1:7700 inside a B3IQ sandbox) or run with DEMO_MODE=1 for offline UI preview.",
+        );
+      }
+      if (TRANSIENT_RETRY_STATUSES.has(res.status) && attempt < maxRetries) {
+        await res.text().catch(() => "");
+        const retryAfter = parseRetryAfterMs(res.headers.get("retry-after"));
+        const delayMs = retryAfter !== null ? retryAfter : this.retryDelaysMs[attempt];
+        await sleepMs(delayMs, signal);
+        continue;
+      }
+      return res;
+    }
+    throw new B3IQError("B3IQ request failed after retries.", 503, "b3iq_retry_exhausted");
   }
 
   private async requestJson<T>(
@@ -243,30 +337,26 @@ export class B3IQClient {
     body?: unknown,
     signal?: AbortSignal,
     extraHeaders: Record<string, string> = {},
+    forInfer = false,
   ): Promise<T> {
-    const headers = this.headers({
-      Accept: "application/json",
-      ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
-      ...extraHeaders,
-    });
+    const headers = this.headers(
+      {
+        Accept: "application/json",
+        ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+        ...extraHeaders,
+      },
+      forInfer,
+    );
 
-    let res: Response;
-    try {
-      res = await fetch(`${this.baseUrl}${path}`, {
+    const res = await this.fetchWithRetry(
+      `${this.baseUrl}${path}`,
+      {
         method,
         headers,
         body: body !== undefined ? JSON.stringify(body) : undefined,
-        signal,
-      });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      throw new B3IQError(
-        `Unable to reach B3IQ gateway at ${this.baseUrl}: ${msg}`,
-        503,
-        "b3iq_unreachable",
-        "Check B3IQ_API_URL (default http://127.0.0.1:7700 inside a B3IQ sandbox) or run with DEMO_MODE=1 for offline UI preview.",
-      );
-    }
+      },
+      signal,
+    );
 
     const requestId = res.headers.get("x-request-id") ?? undefined;
     const text = await res.text();
@@ -388,7 +478,8 @@ export class B3IQClient {
         max_tokens: opts.max_tokens ?? 2048,
       },
       opts.signal,
-      this.apiKey ? {} : { Authorization: "Bearer in-sandbox" },
+      {},
+      true,
     );
 
     const content = res.choices?.[0]?.message?.content ?? "";
@@ -415,9 +506,9 @@ export class B3IQClient {
       body.profile = input.profile;
     }
 
-    let res: Response;
-    try {
-      res = await fetch(url, {
+    const res = await this.fetchWithRetry(
+      url,
+      {
         method: "POST",
         headers: this.headers({
           "Content-Type": "application/json",
@@ -425,16 +516,9 @@ export class B3IQClient {
           "Idempotency-Key": randomUUID(),
         }),
         body: JSON.stringify(body),
-        signal: input.signal,
-      });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      throw new B3IQError(
-        `Failed to connect to B3IQ harness endpoint at ${this.baseUrl}: ${msg}`,
-        503,
-        "b3iq_unreachable",
-      );
-    }
+      },
+      input.signal,
+    );
 
     const requestId = res.headers.get("x-request-id") ?? undefined;
     if (!res.ok) {
@@ -476,11 +560,14 @@ export class B3IQClient {
     onEvent?: (event: Omit<HarnessEventRecord, "seq">) => void,
     signal?: AbortSignal,
   ): Promise<TurnStreamResult> {
-    const res = await fetch(`${this.baseUrl}/v1/agents/sessions/${encodeURIComponent(sessionId)}/events`, {
-      method: "GET",
-      headers: this.headers({ Accept: "text/event-stream" }),
+    const res = await this.fetchWithRetry(
+      `${this.baseUrl}/v1/agents/sessions/${encodeURIComponent(sessionId)}/events`,
+      {
+        method: "GET",
+        headers: this.headers({ Accept: "text/event-stream" }),
+      },
       signal,
-    });
+    );
     const requestId = res.headers.get("x-request-id") ?? undefined;
     if (!res.ok) {
       const errText = await res.text().catch(() => "");

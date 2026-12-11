@@ -272,16 +272,28 @@ export class ReviewStore {
     return this.getReview(id, false);
   }
 
-  appendEvent(reviewId: string, event: Omit<HarnessEventRecord, "seq">): HarnessEventRecord {
+  appendEvent(reviewId: string, event: Omit<HarnessEventRecord, "seq">): HarnessEventRecord | null {
+    const exists = this.db.prepare("SELECT 1 AS ok FROM reviews WHERE id = ?").get(reviewId) as
+      | { ok?: number }
+      | undefined;
+    if (!exists) return null;
     const row = this.db
       .prepare("SELECT COALESCE(MAX(seq), 0) AS max_seq FROM review_events WHERE review_id = ?")
       .get(reviewId) as { max_seq?: number } | undefined;
     const seq = (row?.max_seq ?? 0) + 1;
     const fullEvent: HarnessEventRecord = { ...event, seq };
-    this.db
-      .prepare("INSERT INTO review_events (review_id, seq, event_type, ts, payload_json) VALUES (?, ?, ?, ?, ?)")
-      .run(reviewId, seq, fullEvent.type, fullEvent.ts, JSON.stringify(fullEvent));
-    return fullEvent;
+    try {
+      this.db
+        .prepare("INSERT INTO review_events (review_id, seq, event_type, ts, payload_json) VALUES (?, ?, ?, ?, ?)")
+        .run(reviewId, seq, fullEvent.type, fullEvent.ts, JSON.stringify(fullEvent));
+      return fullEvent;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes("FOREIGN KEY")) {
+        return null;
+      }
+      throw err;
+    }
   }
 
   getEvents(reviewId: string, afterSeq = 0): HarnessEventRecord[] {

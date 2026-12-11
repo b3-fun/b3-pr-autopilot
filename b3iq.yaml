@@ -49,7 +49,6 @@ services:
     memory_mib: 2048
     uses:
       - model/b3os/default
-      - vision
     grant:
       spend_cap_usd: 25
       scopes:

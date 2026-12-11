@@ -63,6 +63,7 @@ const els = {
   prDiffstat: document.getElementById("pr-diffstat"),
   prBranchMeta: document.getElementById("pr-branch-meta"),
   summarySection: document.getElementById("summary-section"),
+  summaryHeading: document.getElementById("summary-heading"),
   summaryText: document.getElementById("summary-text"),
   testsRunList: document.getElementById("tests-run-list"),
   findingsSection: document.getElementById("findings-section"),
@@ -146,19 +147,24 @@ function setPillContent(el, { text, tone = "quiet", icon = null, spin = false })
 
 // Relative API helper so app works behind both root domain and /sbx/<host>/<port>/<token>/
 async function apiFetch(relPath, opts = {}) {
-  const res = await fetch(`./${relPath.replace(/^\.?\//, "")}`, {
-    cache: "no-store",
-    headers: { Accept: "application/json", ...(opts.headers || {}) },
-    ...opts,
-  });
-  const text = await res.text();
-  let json = {};
   try {
-    json = text ? JSON.parse(text) : {};
-  } catch {
-    json = { error: text || `HTTP ${res.status}` };
+    const res = await fetch(`./${relPath.replace(/^\.?\//, "")}`, {
+      cache: "no-store",
+      headers: { Accept: "application/json", ...(opts.headers || {}) },
+      ...opts,
+    });
+    const text = await res.text();
+    let json = {};
+    try {
+      json = text ? JSON.parse(text) : {};
+    } catch {
+      json = { error: text || `HTTP ${res.status}` };
+    }
+    return { ok: res.ok, status: res.status, data: json };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return { ok: false, status: 0, data: { error: `Network error: ${msg}`, code: "network_error" } };
   }
-  return { ok: res.ok, status: res.status, data: json };
 }
 
 function showBanner(kind, title, text) {
@@ -310,11 +316,23 @@ async function refreshHarnesses() {
   if (res.ok && Array.isArray(res.data.harnesses) && res.data.harnesses.length > 0) {
     state.harnesses = res.data.harnesses;
     renderHarnessSelect();
+    if (res.data.harnesses_enabled === false) {
+      showBanner(
+        "info",
+        "Direct inference mode",
+        res.data.notice || "Managed agent harnesses disabled for this org — falling back to direct inference",
+      );
+    }
   } else if (!res.ok) {
+    const isDisabled = res.status === 403 || res.status === 404 || res.data.code === "harnesses_disabled";
     showBanner(
-      "error",
-      "Harness gateway unreachable",
-      res.data.hint ? `${res.data.error} ${res.data.hint}` : res.data.error || "Could not load harness catalog.",
+      isDisabled ? "info" : "error",
+      isDisabled ? "Direct inference mode" : "Harness gateway unreachable",
+      isDisabled
+        ? "Managed agent harnesses disabled for this org — falling back to direct inference."
+        : res.data.hint
+          ? `${res.data.error} ${res.data.hint}`
+          : res.data.error || "Could not load harness catalog.",
     );
   }
 }
@@ -446,6 +464,27 @@ function renderHistoryList() {
   }
 }
 
+function mergeLiveMeters(prev, next) {
+  if (!prev || !next || prev.id !== next.id) return next;
+  if (next.status !== "queued" && next.status !== "running") return next;
+  const pu = prev.usage || {};
+  const nu = next.usage || {};
+  return {
+    ...next,
+    woke_from: next.woke_from || prev.woke_from || null,
+    usage: {
+      ...nu,
+      input_tokens: Math.max(Number(pu.input_tokens || 0), Number(nu.input_tokens || 0)),
+      output_tokens: Math.max(Number(pu.output_tokens || 0), Number(nu.output_tokens || 0)),
+      cache_read_tokens: Math.max(Number(pu.cache_read_tokens || 0), Number(nu.cache_read_tokens || 0)),
+      cache_write_tokens: Math.max(Number(pu.cache_write_tokens || 0), Number(nu.cache_write_tokens || 0)),
+      reasoning_tokens: Math.max(Number(pu.reasoning_tokens || 0), Number(nu.reasoning_tokens || 0)),
+      cost_usd: Math.max(Number(pu.cost_usd || 0), Number(nu.cost_usd || 0)),
+      model_calls: Math.max(Number(pu.model_calls || 0), Number(nu.model_calls || 0)),
+      tool_calls: Math.max(Number(pu.tool_calls || 0), Number(nu.tool_calls || 0)),
+    },
+  };
+}
 function closeEventStream() {
   if (state.eventSource) {
     state.eventSource.close();
@@ -510,10 +549,11 @@ function openReviewStream(reviewId) {
 
   es.addEventListener("review.updated", (ev) => {
     try {
-      const updated = JSON.parse(ev.data);
+      const updated = mergeLiveMeters(state.activeReview, JSON.parse(ev.data));
       state.activeReview = updated;
       upsertHistoryItem(updated);
       renderReportHeaderAndMeta();
+      renderTelemetry(updated);
     } catch {}
   });
 
@@ -555,10 +595,11 @@ function openReviewStream(reviewId) {
       if (latest.status === "completed" || latest.status === "failed" || latest.status === "canceled") {
         finalize(latest);
       } else {
-        state.activeReview = latest;
-        upsertHistoryItem(latest);
+        const merged = mergeLiveMeters(state.activeReview, latest);
+        state.activeReview = merged;
+        upsertHistoryItem(merged);
         renderReportHeaderAndMeta();
-        renderTelemetry(latest);
+        renderTelemetry(merged);
         if (added) renderEventStream(state.activeEvents, true);
       }
     } catch {
@@ -634,9 +675,17 @@ function renderReportHeaderAndMeta() {
   // PR meta strip — concise title + diffstat + quiet branch line
   els.prMetaStrip.hidden = false;
   els.prTitleLink.href = r.pr_url;
-  els.prTitleLink.textContent = `${r.repo_slug}#${r.pr_number} · ${r.pr_title || "Loading pull request…"}`;
+  const metaLoaded = Boolean(r.pr_author || r.pr_head_sha || r.changed_files > 0 || r.additions > 0 || r.deletions > 0);
+  const titleFallback = r.status === "failed" && !metaLoaded ? `PR #${r.pr_number} (metadata unavailable)` : "Loading pull request…";
+  els.prTitleLink.textContent = `${r.repo_slug}#${r.pr_number} · ${r.pr_title || titleFallback}`;
   const fileWord = r.changed_files === 1 ? "file" : "files";
-  els.prDiffstat.textContent = `+${r.additions} / -${r.deletions} · ${r.changed_files} ${fileWord}`;
+  if (r.status === "failed" && !metaLoaded) {
+    els.prDiffstat.hidden = true;
+    els.prDiffstat.textContent = "";
+  } else {
+    els.prDiffstat.hidden = false;
+    els.prDiffstat.textContent = `+${r.additions} / -${r.deletions} · ${r.changed_files} ${fileWord}`;
+  }
   const branchText = r.pr_head_ref ? `${r.pr_head_ref} → ${r.pr_base_ref || "main"}` : r.harness_kind;
   els.prBranchMeta.textContent = r.pr_author ? `@${r.pr_author} · ${branchText}` : branchText;
 
@@ -980,7 +1029,10 @@ function renderReportContent(r) {
 
   if (r.status === "failed") {
     els.summarySection.hidden = false;
-    els.summaryText.textContent = r.error_message || "Harness execution failed.";
+    if (els.summaryHeading) els.summaryHeading.textContent = "Review failed";
+    const errPrefix = r.error_code ? `[${r.error_code}] ` : "";
+    els.summaryText.className = "summary-text banner";
+    els.summaryText.textContent = `${errPrefix}${r.error_message || "Harness execution failed."}`;
     els.testsRunList.hidden = true;
     els.findingsSection.hidden = true;
     els.patchSection.hidden = true;
@@ -989,6 +1041,8 @@ function renderReportContent(r) {
 
   // Summary
   els.summarySection.hidden = false;
+  if (els.summaryHeading) els.summaryHeading.textContent = "Summary";
+  els.summaryText.className = "summary-text";
   els.summaryText.textContent =
     r.summary || (r.status === "running" || r.status === "queued" ? "Harness is inspecting the pull request…" : "Completed.");
 
@@ -1021,7 +1075,7 @@ function renderReportContent(r) {
   // Unified Diff / Patch — accurate heading for review vs fix mode
   if (r.patch_diff && r.patch_diff.trim()) {
     els.patchSection.hidden = false;
-    const isProposedPatch = r.mode === "fix" || findings.length > 0;
+    const isProposedPatch = r.mode === "fix";
     els.patchHeading.textContent = isProposedPatch ? "Proposed unified patch" : "Reviewed PR diff";
     els.copyPatchLabel.textContent = isProposedPatch ? "Copy patch" : "Copy diff";
     els.patchRawCode.textContent = r.patch_diff;
@@ -1205,7 +1259,8 @@ function initInteractions() {
       if (ev.target === els.webhookDialog) els.webhookDialog.close();
     });
     els.copyWebhookBtn?.addEventListener("click", async () => {
-      const endpoint = `${window.location.origin}${window.location.pathname.replace(/\/$/, "")}/api/webhooks/github`;
+      const basePath = window.location.pathname.replace(/\/index\.html$/i, "").replace(/\/+$/, "");
+      const endpoint = `${window.location.origin}${basePath}/api/webhooks/github`;
       try {
         await navigator.clipboard.writeText(endpoint);
         toast("Copied webhook endpoint");
@@ -1277,22 +1332,30 @@ function initInteractions() {
     hideBanner();
     els.ensureBtn.disabled = true;
     els.ensureLabel.textContent = "Provisioning…";
-    const res = await apiFetch("./api/harnesses/ensure", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ harness_kind: state.harness }),
-    });
-    els.ensureBtn.disabled = false;
-    els.ensureLabel.textContent = "Provision";
-    if (res.ok) {
-      showBanner(
-        "ok",
-        "Harness ready",
-        `${res.data.agent.name} (${state.harness}) ${res.data.action} at revision ${res.data.agent.revision}.`,
-      );
-      await refreshHarnesses();
-    } else {
-      showBanner("error", "Provisioning failed", res.data.error || "Unable to provision harness agent.");
+    try {
+      const res = await apiFetch("./api/harnesses/ensure", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ harness_kind: state.harness }),
+      });
+      if (res.ok) {
+        showBanner(
+          "ok",
+          "Harness ready",
+          `${res.data.agent.name} (${state.harness}) ${res.data.action} at revision ${res.data.agent.revision}.`,
+        );
+        await refreshHarnesses();
+      } else {
+        const isDisabled = res.status === 403 || res.status === 404 || res.data.code === "harnesses_disabled";
+        showBanner(
+          isDisabled ? "info" : "error",
+          isDisabled ? "Direct inference mode" : "Provisioning failed",
+          res.data.error || "Unable to provision harness agent.",
+        );
+      }
+    } finally {
+      els.ensureBtn.disabled = false;
+      els.ensureLabel.textContent = "Provision";
     }
   });
 
@@ -1309,18 +1372,22 @@ function initInteractions() {
 
     els.launchBtn.disabled = true;
     els.launchBtnLabel.textContent = "Starting…";
-    const res = await apiFetch("./api/reviews", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        pr_url: prUrl,
-        harness_kind: state.harness,
-        mode: state.mode,
-        focus: els.focusInput.value.trim(),
-      }),
-    });
-    els.launchBtn.disabled = false;
-    els.launchBtnLabel.textContent = "Run";
+    let res;
+    try {
+      res = await apiFetch("./api/reviews", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          pr_url: prUrl,
+          harness_kind: state.harness,
+          mode: state.mode,
+          focus: els.focusInput.value.trim(),
+        }),
+      });
+    } finally {
+      els.launchBtn.disabled = false;
+      els.launchBtnLabel.textContent = "Run";
+    }
 
     if (!res.ok) {
       showBanner("error", "Could not start review", res.data.error || "Check the pull request URL.");
@@ -1344,23 +1411,27 @@ function initInteractions() {
     hideBanner();
     els.publishReplayBtn.disabled = true;
     els.publishReplayLabel.textContent = "Publishing…";
-    const res = await apiFetch(`./api/reviews/${encodeURIComponent(state.activeReview.id)}/replay`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({}),
-    });
-    els.publishReplayBtn.disabled = false;
+    try {
+      const res = await apiFetch(`./api/reviews/${encodeURIComponent(state.activeReview.id)}/replay`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
 
-    if (!res.ok) {
-      els.publishReplayLabel.textContent = state.activeReview.replay_url ? "Republish replay" : "Publish replay";
-      showBanner("error", "Replay publish failed", res.data.error || "Unable to publish B3IQ Turn Replay.");
-      return;
+      if (!res.ok) {
+        showBanner("error", "Replay publish failed", res.data.error || "Unable to publish B3IQ Turn Replay.");
+        return;
+      }
+
+      state.activeReview = res.data.review;
+      upsertHistoryItem(res.data.review);
+      renderReportHeaderAndMeta();
+      toast("Replay published — link ready in Export");
+    } finally {
+      const r = state.activeReview;
+      els.publishReplayBtn.disabled = !r || !r.session_id || r.status === "running" || r.status === "queued";
+      els.publishReplayLabel.textContent = r?.replay_url ? "Republish replay" : "Publish replay";
     }
-
-    state.activeReview = res.data.review;
-    upsertHistoryItem(res.data.review);
-    renderReportHeaderAndMeta();
-    toast("Replay published — link ready in Export");
   });
 
   // JSON export
