@@ -1,0 +1,86 @@
+version: 1
+name: b3-pr-autopilot
+description: Autonomous GitHub PR reviewer and patch proposer powered by B3IQ Managed Harnesses.
+
+infer:
+  models:
+    - id: b3iq/default
+      kind: chat
+      needs:
+        - tools
+
+volumes:
+  reviews:
+    size_gib: 1
+    description: SQLite review history, patch diffs, and replay links
+
+services:
+  - name: autopilot
+    description: PR Autopilot web console, GitHub webhook receiver, and B3IQ Harness orchestrator
+    build:
+      template: base
+      lockfiles:
+        - package.json
+        - package-lock.json
+      install: npm ci --omit=dev --no-audit --no-fund
+      egress:
+        mode: allowlist
+        allow:
+          - registry.npmjs.org
+    command:
+      - node
+      - src/server.ts
+    mounts:
+      - volume: reviews
+        path: /data
+    env:
+      DATA_DIR: /data
+      DEFAULT_HARNESS: opencode
+      DEFAULT_MODEL: b3iq/default
+    ports:
+      - port: 8000
+        access: public
+    readiness:
+      http:
+        port: 8000
+        path: /healthz
+      timeout_s: 120
+    vcpu: 2
+    memory_mib: 2048
+    uses:
+      - model/b3iq/default
+      - vision
+    grant:
+      spend_cap_usd: 25
+      scopes:
+        - agents:read
+        - agents:write
+        - agents:run
+    egress:
+      mode: allowlist
+      allow:
+        - api.github.com
+        - raw.githubusercontent.com
+    restart: on-failure
+    drain_s: 30
+
+evals:
+  - name: review-quality
+    description: Evaluates structured PR finding accuracy, severity calibration, and unified diff quality.
+    service: autopilot
+    cases: evals/cases.jsonl
+    call:
+      port: 8000
+      method: POST
+      path: /api/eval
+    scorers:
+      - name: status-completed
+        field: $.status
+        equals: completed
+      - name: target-signal
+        field: $.summary
+        contains: $.expected.must_mention
+        ignore_case: true
+      - name: review-rubric
+        judge: evals/rubric.md
+        pass: 0.7

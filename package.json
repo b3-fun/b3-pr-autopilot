@@ -1,0 +1,25 @@
+{
+  "name": "b3-pr-autopilot",
+  "version": "1.0.0",
+  "description": "Autonomous GitHub PR reviewer and patch proposer powered by B3IQ Managed Harnesses",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "start": "node src/server.ts",
+    "dev": "node --watch src/server.ts",
+    "demo": "DEMO_MODE=1 node src/server.ts",
+    "test": "node --test test/server.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@hono/node-server": "^1.14.4",
+    "hono": "^4.7.11"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.8.3"
+  }
+}

@@ -1,0 +1,32 @@
+name: Deploy to B3IQ
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  test-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck and run test suite
+        run: npm run typecheck && npm test
+
+      - name: Deploy service to B3IQ
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        env:
+          B3IQ_API_KEY: ${{ secrets.B3IQ_API_KEY }}
+        run: npx -y @b3iq/cli apply --yes

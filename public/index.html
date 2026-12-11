@@ -1,0 +1,325 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem("b3-pr-autopilot-scheme");
+        if (saved === "light" || saved === "dark") {
+          document.querySelector('meta[name="color-scheme"]').content = saved;
+        }
+      } catch (e) {}
+    })();
+  </script>
+  <title>PR Autopilot — B3IQ Managed Harnesses</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <button type="button" id="sidebar-toggle" class="icon-btn mobile-only" aria-label="Toggle review history" aria-expanded="false">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M2.5 4h11M2.5 8h11M2.5 12h11" stroke="currentColor" stroke-width="1.5" stroke-linecap="square"/>
+          </svg>
+        </button>
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
+            <rect x="1.5" y="1.5" width="17" height="17" rx="3" stroke="currentColor" stroke-width="1.5"/>
+            <path d="M6 6.5h4.2a2 2 0 0 1 0 4H6v-4Zm0 4h4.8a2 2 0 0 1 0 4H6v-4Z" fill="currentColor"/>
+            <circle cx="14.2" cy="14" r="1.4" fill="currentColor"/>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <span class="brand-title">PR Autopilot</span>
+          <span class="brand-sub">B3IQ Managed Harnesses</span>
+        </div>
+      </div>
+
+      <div class="topbar-telemetry">
+        <span id="env-mode-pill" class="pill pill-muted">
+          <span class="dot" aria-hidden="true"></span>
+          <span id="env-mode-text">connecting</span>
+        </span>
+        <span id="gateway-label" class="mono-meta" title="Configured B3IQ gateway">127.0.0.1:7700</span>
+        <button type="button" id="ensure-harness-btn" class="btn btn-secondary btn-sm">
+          Provision Harness
+        </button>
+        <button type="button" id="theme-toggle" class="icon-btn" aria-label="Toggle color theme" title="Toggle light/dark theme">
+          <svg class="icon-sun" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <circle cx="8" cy="8" r="3" stroke="currentColor" stroke-width="1.4"/>
+            <path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+          </svg>
+          <svg class="icon-moon" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M13.2 9.9A5.5 5.5 0 0 1 6.1 2.8a5.6 5.6 0 1 0 7.1 7.1Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <aside id="history-sidebar" class="sidebar" aria-label="Review history">
+        <div class="sidebar-header">
+          <span class="eyebrow">Review History</span>
+          <span id="history-count" class="count-badge tabular">0</span>
+        </div>
+        <div class="sidebar-search">
+          <input id="history-filter" type="search" placeholder="Filter repo or PR..." aria-label="Filter review history">
+        </div>
+        <div id="history-list" class="history-list" role="list">
+          <div class="empty-hint">No reviews persisted yet. Launch a PR review to start.</div>
+        </div>
+        <div class="sidebar-footer">
+          <div class="webhook-hint">
+            <span class="eyebrow">GitHub Webhook</span>
+            <code class="mono-small">POST ./api/webhooks/github</code>
+          </div>
+        </div>
+      </aside>
+
+      <main class="main-stage">
+        <section class="launcher" aria-label="Launch pull request review">
+          <div class="launcher-row launcher-top">
+            <div class="harness-bar">
+              <span class="eyebrow">Coding Harness</span>
+              <div id="harness-pills" class="harness-pills" role="radiogroup" aria-label="Select managed coding harness">
+                <button type="button" class="harness-pill active" data-harness="opencode" role="radio" aria-checked="true">
+                  <span class="dot dot-ok" aria-hidden="true"></span>
+                  <span class="harness-name">opencode</span>
+                  <span class="harness-meta">node</span>
+                </button>
+                <button type="button" class="harness-pill" data-harness="codex" role="radio" aria-checked="false">
+                  <span class="dot" aria-hidden="true"></span>
+                  <span class="harness-name">codex</span>
+                  <span class="harness-meta">node</span>
+                </button>
+                <button type="button" class="harness-pill" data-harness="pi" role="radio" aria-checked="false">
+                  <span class="dot" aria-hidden="true"></span>
+                  <span class="harness-name">pi</span>
+                  <span class="harness-meta">key</span>
+                </button>
+                <button type="button" class="harness-pill" data-harness="claude-code" role="radio" aria-checked="false">
+                  <span class="dot" aria-hidden="true"></span>
+                  <span class="harness-name">claude-code</span>
+                  <span class="harness-meta">node</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="mode-bar">
+              <span class="eyebrow">Mode</span>
+              <div class="segmented" role="radiogroup" aria-label="Review mode">
+                <button type="button" class="seg-btn active" data-mode="review" role="radio" aria-checked="true">Review</button>
+                <button type="button" class="seg-btn" data-mode="fix" role="radio" aria-checked="false">Propose Fix</button>
+              </div>
+            </div>
+          </div>
+
+          <form id="review-form" class="launcher-form" novalidate>
+            <div class="input-group input-url">
+              <label for="pr-url-input" class="sr-only">GitHub Pull Request URL</label>
+              <input
+                id="pr-url-input"
+                name="pr_url"
+                type="url"
+                required
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="https://github.com/owner/repo/pull/123"
+              >
+              <kbd class="shortcut-kbd" aria-hidden="true">/</kbd>
+            </div>
+            <div class="input-group input-focus">
+              <label for="focus-input" class="sr-only">Optional review focus</label>
+              <input
+                id="focus-input"
+                name="focus"
+                type="text"
+                autocomplete="off"
+                placeholder="Focus (optional): auth, SQL, race conditions..."
+              >
+            </div>
+            <button type="submit" id="launch-btn" class="btn btn-primary">
+              <span id="launch-btn-label">Run Harness</span>
+            </button>
+          </form>
+
+          <div id="banner" class="banner" role="alert" hidden>
+            <div class="banner-body">
+              <strong id="banner-title">Notice</strong>
+              <span id="banner-text"></span>
+            </div>
+            <button type="button" id="banner-close" class="icon-btn btn-xs" aria-label="Dismiss message">×</button>
+          </div>
+        </section>
+
+        <section class="console-grid" aria-label="Live review console">
+          <!-- Left pane: Live Harness SSE Timeline + Trace Waterfall -->
+          <div class="pane pane-timeline">
+            <div class="pane-header">
+              <div class="pane-title-group">
+                <span class="eyebrow">Harness Execution Stream</span>
+                <span id="stream-status-pill" class="pill pill-muted">idle</span>
+              </div>
+              <div class="pane-actions">
+                <button type="button" id="toggle-trace-btn" class="btn btn-ghost btn-sm" disabled>
+                  Trace Waterfall
+                </button>
+              </div>
+            </div>
+
+            <div class="telemetry-strip" aria-label="Turn telemetry">
+              <div class="metric">
+                <span class="metric-label">Instance</span>
+                <span id="metric-instance" class="metric-val mono">—</span>
+              </div>
+              <div class="metric">
+                <span class="metric-label">Wake</span>
+                <span id="metric-wake" class="metric-val mono">—</span>
+              </div>
+              <div class="metric">
+                <span class="metric-label">Latency</span>
+                <span id="metric-latency" class="metric-val mono tabular">—</span>
+              </div>
+              <div class="metric">
+                <span class="metric-label">Tools / Models</span>
+                <span id="metric-calls" class="metric-val mono tabular">0 / 0</span>
+              </div>
+              <div class="metric">
+                <span class="metric-label">Tokens (in/out)</span>
+                <span id="metric-tokens" class="metric-val mono tabular">0 / 0</span>
+              </div>
+              <div class="metric">
+                <span class="metric-label">Est. Cost</span>
+                <span id="metric-cost" class="metric-val mono tabular">$0.0000</span>
+              </div>
+            </div>
+
+            <div id="trace-drawer" class="trace-drawer" hidden>
+              <div class="trace-drawer-header">
+                <span class="eyebrow">Turn Trace Spans</span>
+                <span id="trace-id-label" class="mono-small">—</span>
+              </div>
+              <div id="trace-waterfall" class="trace-waterfall"></div>
+            </div>
+
+            <div id="event-stream" class="event-stream" aria-live="polite">
+              <div class="empty-state">
+                <p class="empty-title">Ready to orchestrate a per-repo Firecracker microVM</p>
+                <p class="empty-copy">
+                  Paste any public GitHub PR URL above. PR Autopilot provisions the selected B3IQ Managed Harness,
+                  streams live <code>harness.*</code> tool and model events, extracts structured findings, and publishes
+                  a shareable Turn Replay URL.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <!-- Right pane: Findings Report, Unified Diff Patch, Replay -->
+          <div class="pane pane-report">
+            <div class="pane-header">
+              <div class="pane-title-group">
+                <span class="eyebrow">Findings &amp; Patch Report</span>
+                <span id="verdict-pill" class="pill pill-muted">—</span>
+              </div>
+              <div class="pane-actions">
+                <button type="button" id="publish-replay-btn" class="btn btn-primary btn-sm" disabled>
+                  Publish Shareable Replay
+                </button>
+                <a id="export-md-btn" class="btn btn-secondary btn-sm disabled-link" href="#" download aria-disabled="true">
+                  Export MD
+                </a>
+                <button type="button" id="export-json-btn" class="btn btn-secondary btn-sm" disabled>
+                  JSON
+                </button>
+              </div>
+            </div>
+
+            <div id="replay-bar" class="replay-bar" hidden>
+              <div class="replay-bar-main">
+                <span class="eyebrow">Published Turn Replay</span>
+                <a id="replay-link" href="#" target="_blank" rel="noopener noreferrer" class="replay-url mono-small"></a>
+              </div>
+              <div class="replay-bar-actions">
+                <span class="copy-wrap">
+                  <button type="button" class="btn btn-secondary btn-xs" command="--copy" commandfor="replay-url-raw" aria-label="Copy replay URL">
+                    Copy URL
+                  </button>
+                  <span class="copy-tip" role="status"></span>
+                </span>
+                <span class="copy-wrap">
+                  <button type="button" class="btn btn-ghost btn-xs" command="--copy" commandfor="replay-embed-raw" aria-label="Copy replay embed iframe">
+                    Copy Embed
+                  </button>
+                  <span class="copy-tip" role="status"></span>
+                </span>
+                <textarea id="replay-url-raw" class="sr-only" readonly tabindex="-1"></textarea>
+                <textarea id="replay-embed-raw" class="sr-only" readonly tabindex="-1"></textarea>
+              </div>
+            </div>
+
+            <div id="report-body" class="report-body">
+              <div id="pr-meta-strip" class="pr-meta-strip" hidden>
+                <div class="pr-meta-top">
+                  <a id="pr-title-link" href="#" target="_blank" rel="noopener noreferrer" class="pr-title-link"></a>
+                  <span id="pr-diffstat" class="mono-small tabular"></span>
+                </div>
+                <div class="pr-meta-sub mono-small">
+                  <span id="pr-branch-meta"></span>
+                  <span id="pr-session-meta"></span>
+                </div>
+              </div>
+
+              <div id="summary-section" class="report-section" hidden>
+                <span class="eyebrow">Summary</span>
+                <p id="summary-text" class="summary-text"></p>
+                <div id="tests-run-list" class="tests-list" hidden></div>
+              </div>
+
+              <div id="findings-section" class="report-section" hidden>
+                <div class="section-bar">
+                  <span class="eyebrow">Findings</span>
+                  <div class="severity-tabs" role="tablist" aria-label="Filter findings by severity">
+                    <button type="button" class="sev-tab active" data-sev="all" role="tab" aria-selected="true">All <span id="count-all" class="tabular">0</span></button>
+                    <button type="button" class="sev-tab sev-critical" data-sev="critical" role="tab" aria-selected="false">Critical <span id="count-critical" class="tabular">0</span></button>
+                    <button type="button" class="sev-tab sev-warning" data-sev="warning" role="tab" aria-selected="false">Warning <span id="count-warning" class="tabular">0</span></button>
+                    <button type="button" class="sev-tab sev-nit" data-sev="nit" role="tab" aria-selected="false">Nit <span id="count-nit" class="tabular">0</span></button>
+                  </div>
+                </div>
+                <div id="findings-list" class="findings-list"></div>
+              </div>
+
+              <div id="patch-section" class="report-section" hidden>
+                <div class="section-bar">
+                  <span class="eyebrow">Proposed Unified Patch</span>
+                  <span class="copy-wrap">
+                    <button type="button" id="copy-patch-btn" class="btn btn-secondary btn-xs" command="--copy" commandfor="patch-raw-code" aria-label="Copy unified patch diff">
+                      Copy Patch
+                    </button>
+                    <span class="copy-tip" role="status"></span>
+                  </span>
+                </div>
+                <pre id="patch-raw-code" class="sr-only" tabindex="-1"></pre>
+                <div id="patch-viewer" class="diff-viewer" tabindex="0" aria-label="Unified patch diff"></div>
+              </div>
+
+              <div id="report-empty" class="empty-state">
+                <p class="empty-title">No review selected</p>
+                <p class="empty-copy">
+                  Findings grouped by Critical, Warning, and Nit plus a copyable unified diff patch will render here as
+                  the coding harness finishes its turn.
+                </p>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

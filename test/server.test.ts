@@ -1,0 +1,812 @@
+import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import http from "node:http";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { after, before, describe, it } from "node:test";
+import { createApp } from "../src/app.ts";
+import { loadConfig } from "../src/config.ts";
+import { ReviewStore } from "../src/db.ts";
+import { parsePrUrl, verifyGitHubSignature } from "../src/github.ts";
+import { ReviewOrchestrator } from "../src/orchestrator.ts";
+import { parseReviewOutput } from "../src/parser.ts";
+import type { ReviewRecord } from "../src/types.ts";
+
+interface MockServerHandle {
+  url: string;
+  close: () => Promise<void>;
+}
+
+function listenServer(server: http.Server): Promise<MockServerHandle> {
+  return new Promise((resolve, reject) => {
+    server.on("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const addr = server.address();
+      if (!addr || typeof addr === "string") {
+        reject(new Error("Unexpected server address"));
+        return;
+      }
+      resolve({
+        url: `http://127.0.0.1:${addr.port}`,
+        close: () => new Promise<void>((res) => server.close(() => res())),
+      });
+    });
+  });
+}
+
+function readBody(req: http.IncomingMessage): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (c: Buffer) => chunks.push(c));
+    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    req.on("error", reject);
+  });
+}
+
+describe("PR Autopilot unit helpers", () => {
+  it("parses valid GitHub PR URLs and rejects invalid ones", () => {
+    const parsed = parsePrUrl("https://github.com/b3-fun/b3-pr-autopilot/pull/42/files");
+    assert.equal(parsed.owner, "b3-fun");
+    assert.equal(parsed.repo, "b3-pr-autopilot");
+    assert.equal(parsed.number, 42);
+    assert.equal(parsed.slug, "b3-fun/b3-pr-autopilot");
+    assert.equal(parsed.instance_key, "b3-fun-b3-pr-autopilot");
+    assert.equal(parsed.canonical_url, "https://github.com/b3-fun/b3-pr-autopilot/pull/42");
+
+    assert.throws(() => parsePrUrl("https://gitlab.com/a/b/merge_requests/1"));
+    assert.throws(() => parsePrUrl("not-a-url"));
+  });
+
+  it("verifies GitHub HMAC-SHA256 webhook signatures in constant time", () => {
+    const secret = "whsec_test_secret_12345";
+    const body = JSON.stringify({ action: "opened" });
+    const sig = "sha256=" + createHmac("sha256", secret).update(body).digest("hex");
+    assert.equal(verifyGitHubSignature(body, sig, secret), true);
+    assert.equal(verifyGitHubSignature(body, "sha256=" + "0".repeat(64), secret), false);
+    assert.equal(verifyGitHubSignature(body, "sha256=short", secret), false);
+    assert.equal(verifyGitHubSignature(body, undefined, secret), false);
+  });
+
+  it("extracts structured findings and unified patch from fenced JSON output", () => {
+    const raw = [
+      "I checked the PR diff and ran tests.",
+      "```json",
+      JSON.stringify({
+        verdict: "request_changes",
+        summary: "Found SQL injection in user lookup.",
+        findings: [
+          {
+            severity: "warning",
+            title: "Missing input length check",
+            file: "src/users.ts",
+            line: 8,
+            explanation: "Long queries can spike CPU.",
+            suggestion: "Cap query length at 128 chars.",
+          },
+          {
+            severity: "critical",
+            title: "SQL injection in LIKE clause",
+            file: "src/users.ts",
+            line: 13,
+            explanation: "User query is concatenated into SQL.",
+            suggestion: "Bind a prepared parameter.",
+          },
+        ],
+        patch: "diff --git a/src/users.ts b/src/users.ts\n--- a/src/users.ts\n+++ b/src/users.ts\n@@ -12,2 +12,1 @@\n-bad\n+good",
+        tests_run: ["npm test"],
+      }),
+      "```",
+    ].join("\n");
+
+    const parsed = parseReviewOutput(raw);
+    assert.equal(parsed.verdict, "request_changes");
+    assert.equal(parsed.findings.length, 2);
+    assert.equal(parsed.findings[0].severity, "critical"); // sorted critical first
+    assert.equal(parsed.findings[1].severity, "warning");
+    assert.match(parsed.patch_diff, /^diff --git a\/src\/users\.ts/);
+    assert.deepEqual(parsed.tests_run, ["npm test"]);
+  });
+});
+
+describe("PR Autopilot HTTP API & B3IQ Harness Integration", () => {
+  let b3iqMock: MockServerHandle;
+  let githubMock: MockServerHandle;
+  let tempDir: string;
+  let store: ReviewStore;
+  let orchestrator: ReviewOrchestrator;
+  let app: ReturnType<typeof createApp>;
+
+  const webhookSecret = "whsec_autopilot_integration_test";
+  const createdAgents = new Map<string, Record<string, unknown>>();
+  const recordedRequests: Array<{ method: string; url: string; body?: unknown }> = [];
+
+  const sampleHarnessJson = {
+    verdict: "request_changes",
+    summary: "Detected SQL injection in src/users.ts and missing constant-time comparison in src/webhook.ts.",
+    findings: [
+      {
+        severity: "critical",
+        title: "SQL injection in findUsers",
+        file: "src/users.ts",
+        line: 13,
+        explanation: "Direct string interpolation into SQL query permits injection.",
+        suggestion: "Use a parameterized statement with `?` placeholder.",
+      },
+      {
+        severity: "warning",
+        title: "Timing-unsafe signature check",
+        file: "src/webhook.ts",
+        line: 10,
+        explanation: "String equality leaks digest prefix timing.",
+        suggestion: "Use crypto.timingSafeEqual.",
+      },
+    ],
+    patch: [
+      "diff --git a/src/users.ts b/src/users.ts",
+      "--- a/src/users.ts",
+      "+++ b/src/users.ts",
+      "@@ -12,2 +12,1 @@",
+      "-  const sql = `SELECT id FROM users WHERE email LIKE '%${query}%'`;",
+      "+  return db.prepare('SELECT id FROM users WHERE email LIKE ?').all(`%${query}%`);",
+    ].join("\n"),
+    tests_run: ["npm test"],
+  };
+
+  before(async () => {
+    tempDir = mkdtempSync(path.join(tmpdir(), "b3-pr-autopilot-test-"));
+
+    // Mock B3IQ API Server
+    const b3iqServer = http.createServer(async (req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      const method = req.method ?? "GET";
+      const rawBody = method === "POST" || method === "PATCH" ? await readBody(req) : "";
+      let parsedBody: Record<string, unknown> | undefined;
+      if (rawBody) {
+        try {
+          parsedBody = JSON.parse(rawBody) as Record<string, unknown>;
+        } catch {
+          parsedBody = undefined;
+        }
+      }
+      recordedRequests.push({ method, url: url.pathname, body: parsedBody });
+
+      if (method === "GET" && url.pathname === "/v1/agents/harnesses") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            object: "list",
+            data: [
+              {
+                object: "harness_kind",
+                kind: "opencode",
+                name: "OpenCode",
+                driver: "native",
+                versions: ["2.4.2"],
+                default_version: "2.4.2",
+                modes: ["api", "terminal"],
+                auth: { node: true, key: true },
+              },
+              {
+                object: "harness_kind",
+                kind: "codex",
+                name: "Codex CLI",
+                driver: "native",
+                versions: ["0.42.0"],
+                default_version: "0.42.0",
+                modes: ["api"],
+                auth: { node: true, key: true },
+              },
+              {
+                object: "harness_kind",
+                kind: "claude-code",
+                name: "Claude Code",
+                driver: "native",
+                versions: ["2.1.14"],
+                default_version: "2.1.14",
+                modes: ["api", "terminal"],
+                auth: { node: true, key: true },
+              },
+            ],
+            checks: {},
+          }),
+        );
+        return;
+      }
+
+      if (method === "GET" && url.pathname === "/v1/agents") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ object: "list", data: [...createdAgents.values()] }));
+        return;
+      }
+
+      if (method === "POST" && url.pathname === "/v1/agents") {
+        const name = String(parsedBody?.name ?? "unnamed");
+        const agent = {
+          id: "agt_01test00000000000000000001",
+          object: "agent",
+          name,
+          revision: 1,
+          instances: 0,
+          harness: parsedBody?.harness,
+          egress: parsedBody?.egress,
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        };
+        createdAgents.set(name, agent);
+        res.writeHead(201, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(agent));
+        return;
+      }
+
+      const agentMatch = url.pathname.match(/^\/v1\/agents\/([^/]+)$/);
+      if (agentMatch && method === "GET") {
+        const name = decodeURIComponent(agentMatch[1]);
+        const existing = createdAgents.get(name);
+        if (!existing) {
+          res.writeHead(404, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: { code: "agent_not_found", message: "Not found" } }));
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(existing));
+        return;
+      }
+
+      if (agentMatch && method === "PATCH") {
+        const name = decodeURIComponent(agentMatch[1]);
+        const existing = createdAgents.get(name);
+        if (!existing) {
+          res.writeHead(404, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: { code: "agent_not_found", message: "Not found" } }));
+          return;
+        }
+        const updated = {
+          ...existing,
+          revision: Number(existing.revision ?? 1) + 1,
+          harness: parsedBody?.harness ?? existing.harness,
+          updated_at: new Date().toISOString(),
+        };
+        createdAgents.set(name, updated);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(updated));
+        return;
+      }
+
+      // Streamed turn endpoint
+      if (method === "POST" && /^\/v1\/agents\/[^/]+\/instances\/[^/]+\/messages$/.test(url.pathname)) {
+        const sessionId = "ses_01test00000000000000000009";
+        const traceId = "abcdef0123456789abcdef0123456789";
+        const finalText = "```json\n" + JSON.stringify(sampleHarnessJson, null, 2) + "\n```";
+
+        res.writeHead(200, {
+          "Content-Type": "text/event-stream",
+          "Cache-Control": "no-cache",
+        });
+
+        const sendFrame = (event: string, data: Record<string, unknown>) => {
+          res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+        };
+
+        sendFrame("session.waking", {
+          type: "session.waking",
+          job_id: sessionId,
+          woke_from: "warm",
+          ts: new Date().toISOString(),
+        });
+        sendFrame("session.output", {
+          type: "session.output",
+          job_id: sessionId,
+          data: JSON.stringify({ type: "harness.turn.started", ts: new Date().toISOString() }),
+        });
+        sendFrame("session.output", {
+          type: "session.output",
+          job_id: sessionId,
+          data: JSON.stringify({
+            type: "harness.tool.requested",
+            tool: "bash",
+            input: "npm test",
+            ts: new Date().toISOString(),
+          }),
+        });
+        sendFrame("session.output", {
+          type: "session.output",
+          job_id: sessionId,
+          data: JSON.stringify({
+            type: "harness.tool.completed",
+            tool: "bash",
+            status: "ok",
+            output: "4 tests passed",
+            duration_ms: 145,
+            ts: new Date().toISOString(),
+          }),
+        });
+        sendFrame("session.output", {
+          type: "session.output",
+          job_id: sessionId,
+          data: JSON.stringify({
+            type: "harness.model.completed",
+            model: "b3iq/default",
+            duration_ms: 510,
+            usage: { input_tokens: 1800, output_tokens: 420 },
+            cost_usd: 0,
+            ts: new Date().toISOString(),
+          }),
+        });
+        sendFrame("session.output", {
+          type: "session.output",
+          job_id: sessionId,
+          data: JSON.stringify({
+            type: "harness.turn.completed",
+            result: finalText,
+            usage: { input_tokens: 1800, output_tokens: 420, cost_usd: 0 },
+            timing: { model_ms: 510, tool_ms: 145, wall_ms: 780 },
+            ts: new Date().toISOString(),
+          }),
+        });
+        sendFrame("job.succeeded", {
+          type: "job.succeeded",
+          job_id: sessionId,
+          session: {
+            id: sessionId,
+            trace_id: traceId,
+            woke_from: "warm",
+            status: "succeeded",
+            result: finalText,
+            usage: { input_tokens: 1800, output_tokens: 420, cost_usd: 0 },
+            timing: { wake_ms: 35, deliver_ms: 12, harness_ms: 780 },
+          },
+        });
+        res.end();
+        return;
+      }
+
+      if (method === "GET" && /^\/v1\/agents\/sessions\/[^/]+\/trace$/.test(url.pathname)) {
+        const sid = url.pathname.split("/")[4];
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            object: "agent_turn_trace",
+            session_id: sid,
+            agent_id: "agt_01test00000000000000000001",
+            instance_id: "inst_01test0000000000000000001",
+            key: "acme-api-server",
+            trace_id: "abcdef0123456789abcdef0123456789",
+            root_span_id: "0123456789abcdef",
+            status: "succeeded",
+            started_at: "2026-12-11T00:00:00.000Z",
+            ended_at: "2026-12-11T00:00:00.780Z",
+            duration_ms: 780,
+            totals: {
+              model_calls: 1,
+              tool_calls: 1,
+              errors: 0,
+              input_tokens: 1800,
+              output_tokens: 420,
+              cost_usd: 0,
+            },
+            spans: [
+              {
+                span_id: "0123456789abcdef",
+                parent_span_id: null,
+                kind: "turn",
+                name: "opencode.turn",
+                source: "platform",
+                started_at: "2026-12-11T00:00:00.000Z",
+                duration_ms: 780,
+                status: "ok",
+              },
+              {
+                span_id: "0123456789abcde1",
+                parent_span_id: "0123456789abcdef",
+                kind: "tool",
+                name: "bash",
+                source: "harness",
+                started_at: "2026-12-11T00:00:00.100Z",
+                duration_ms: 145,
+                status: "ok",
+              },
+            ],
+          }),
+        );
+        return;
+      }
+
+      if (method === "POST" && /^\/v1\/agents\/sessions\/[^/]+\/replays$/.test(url.pathname)) {
+        const sid = url.pathname.split("/")[4];
+        const rplId = "rpl_01test00000000000000000077";
+        const replayUrl = `https://usercontent.b3iq.app/r/${rplId}`;
+        res.writeHead(201, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            object: "agent_replay",
+            id: rplId,
+            session_id: sid,
+            agent: "pr-autopilot-reviewer",
+            share: "conversation",
+            title: parsedBody?.title ?? "PR Replay",
+            index: false,
+            url: replayUrl,
+            embed_html: `<iframe src="${replayUrl}?embed=1" width="720" height="460"></iframe>`,
+            oembed_url: `${replayUrl}/oembed.json`,
+            video_id: null,
+            files: {},
+            bytes: 4096,
+            created_at: new Date().toISOString(),
+            expires_at: null,
+          }),
+        );
+        return;
+      }
+
+      if (method === "POST" && url.pathname === "/v1/infer/chat/completions") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            id: "chatcmpl_test",
+            model: "b3iq/default",
+            choices: [
+              {
+                message: {
+                  role: "assistant",
+                  content: JSON.stringify({
+                    verdict: "request_changes",
+                    summary: "SQL injection risk: query interpolated directly into SQL statement.",
+                    findings: [
+                      {
+                        severity: "critical",
+                        title: "SQL injection",
+                        file: "src/users.ts",
+                        line: 13,
+                        explanation: "Interpolated SQL string.",
+                        suggestion: "Use prepared statement placeholders.",
+                      },
+                    ],
+                    patch: "",
+                    tests_run: [],
+                  }),
+                },
+              },
+            ],
+            usage: { prompt_tokens: 320, completion_tokens: 95 },
+          }),
+        );
+        return;
+      }
+
+      res.writeHead(404, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: `Unhandled mock B3IQ route ${method} ${url.pathname}` }));
+    });
+
+    // Mock GitHub API Server
+    const githubServer = http.createServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      const accept = req.headers.accept ?? "";
+      if (/^\/repos\/[^/]+\/[^/]+\/pulls\/\d+$/.test(url.pathname)) {
+        if (accept.includes("diff")) {
+          res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
+          res.end(
+            [
+              "diff --git a/src/users.ts b/src/users.ts",
+              "--- a/src/users.ts",
+              "+++ b/src/users.ts",
+              "@@ -12,2 +12,3 @@ export function findUsers(db: Database, query: string) {",
+              "+  const sql = `SELECT id FROM users WHERE email LIKE '%${query}%'`;",
+              "+  return db.prepare(sql).all();",
+              " }",
+            ].join("\n"),
+          );
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            title: "Add user search endpoint",
+            body: "Implements search filter by email.",
+            state: "open",
+            user: { login: "octocat" },
+            head: { sha: "deadbeef123456", ref: "feat/user-search" },
+            base: { ref: "main" },
+            additions: 12,
+            deletions: 2,
+            changed_files: 1,
+          }),
+        );
+        return;
+      }
+      if (/^\/repos\/[^/]+\/[^/]+\/pulls\/\d+\/files$/.test(url.pathname)) {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify([
+            { filename: "src/users.ts", status: "modified", additions: 12, deletions: 2, changes: 14 },
+          ]),
+        );
+        return;
+      }
+      res.writeHead(404, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ message: "Not Found" }));
+    });
+
+    [b3iqMock, githubMock] = await Promise.all([listenServer(b3iqServer), listenServer(githubServer)]);
+
+    const config = loadConfig({
+      DATA_DIR: tempDir,
+      B3IQ_API_URL: b3iqMock.url,
+      GITHUB_API_URL: githubMock.url,
+      GITHUB_WEBHOOK_SECRET: webhookSecret,
+      DEFAULT_HARNESS: "opencode",
+      DEFAULT_MODEL: "b3iq/default",
+      DEMO_MODE: "0",
+    });
+
+    store = new ReviewStore(config.dbPath);
+    orchestrator = new ReviewOrchestrator(config, store);
+    app = createApp(config, store, orchestrator);
+  });
+
+  after(async () => {
+    await orchestrator.shutdown();
+    store.close();
+    await Promise.all([b3iqMock.close(), githubMock.close()]);
+    rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  it("serves /healthz and static assets with private no-cache headers and relative paths", async () => {
+    const health = await app.request("/healthz");
+    assert.equal(health.status, 200);
+    assert.equal(health.headers.get("cache-control"), "private, no-cache");
+    const healthJson = (await health.json()) as Record<string, unknown>;
+    assert.equal(healthJson.ok, true);
+    assert.equal(healthJson.db, "ok");
+    assert.equal(healthJson.mode, "live");
+
+    const htmlRes = await app.request("/");
+    assert.equal(htmlRes.status, 200);
+    assert.equal(htmlRes.headers.get("cache-control"), "private, no-cache");
+    const html = await htmlRes.text();
+    assert.match(html, /href="\.\/styles\.css"/);
+    assert.match(html, /src="\.\/app\.js"/);
+
+    const cssRes = await app.request("/styles.css");
+    assert.equal(cssRes.status, 200);
+    assert.equal(cssRes.headers.get("cache-control"), "private, no-cache");
+
+    const jsRes = await app.request("/app.js");
+    assert.equal(jsRes.status, 200);
+    assert.equal(jsRes.headers.get("cache-control"), "private, no-cache");
+    const js = await jsRes.text();
+    assert.match(js, /\.\/api\/reviews/);
+  });
+
+  it("lists harnesses and provisions/updates pr-autopilot-reviewer via /v1/agents", async () => {
+    const listBefore = await app.request("/api/harnesses");
+    assert.equal(listBefore.status, 200);
+    const beforeData = (await listBefore.json()) as { harnesses: Array<{ kind: string; available: boolean }> };
+    const opencode = beforeData.harnesses.find((h) => h.kind === "opencode");
+    assert.ok(opencode);
+    assert.equal(opencode.available, true);
+
+    // First call creates the agent (201)
+    const first = await app.request("/api/harnesses/ensure", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ harness_kind: "opencode" }),
+    });
+    assert.equal(first.status, 201);
+    const firstJson = (await first.json()) as { action: string; agent: { name: string; revision: number } };
+    assert.equal(firstJson.action, "created");
+    assert.equal(firstJson.agent.name, "pr-autopilot-reviewer");
+    assert.equal(firstJson.agent.revision, 1);
+
+    // Verify B3IQ agent payload uses built-in node profile and narrowed mcp toolsets
+    const createReq = recordedRequests.find((r) => r.method === "POST" && r.url === "/v1/agents");
+    assert.ok(createReq?.body);
+    const harnessBody = (createReq.body as Record<string, unknown>).harness as Record<string, unknown>;
+    const auth = harnessBody.auth as { profiles: { default: { type: string; model: string } } };
+    assert.equal(auth.profiles.default.type, "node");
+    assert.equal(auth.profiles.default.model, "b3iq/default");
+    const mcp = harnessBody.mcp as { b3iq: { toolsets: string[] } };
+    assert.deepEqual(mcp.b3iq.toolsets, ["vision", "infer"]);
+
+    // Second call updates via PATCH (200, rev 2)
+    const second = await app.request("/api/harnesses/ensure", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ harness_kind: "opencode" }),
+    });
+    assert.equal(second.status, 200);
+    const secondJson = (await second.json()) as { action: string; agent: { revision: number } };
+    assert.equal(secondJson.action, "updated");
+    assert.equal(secondJson.agent.revision, 2);
+  });
+
+  it("orchestrates end-to-end PR review, streams SSE events, persists SQLite, and publishes Turn Replay", async () => {
+    // Reject bad URL
+    const bad = await app.request("/api/reviews", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pr_url: "https://example.com/not-github" }),
+    });
+    assert.equal(bad.status, 400);
+
+    // Launch real review
+    const launch = await app.request("/api/reviews", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        pr_url: "https://github.com/acme/api-server/pull/123",
+        harness_kind: "opencode",
+        mode: "fix",
+        focus: "SQL injection",
+      }),
+    });
+    assert.equal(launch.status, 201);
+    const launchData = (await launch.json()) as { review: ReviewRecord };
+    const reviewId = launchData.review.id;
+    assert.equal(launchData.review.instance_key, "acme-api-server");
+
+    // Stream SSE events until terminal review.completed
+    const sseRes = await app.request(`/api/reviews/${reviewId}/stream`);
+    assert.equal(sseRes.status, 200);
+    assert.match(sseRes.headers.get("content-type") ?? "", /text\/event-stream/);
+    const sseBody = await sseRes.text();
+    assert.match(sseBody, /event: harness/);
+    assert.match(sseBody, /harness\.tool\.requested/);
+    assert.match(sseBody, /harness\.model\.completed/);
+    assert.match(sseBody, /event: review\.completed/);
+
+    // Verify full persisted review via GET
+    const getRes = await app.request(`/api/reviews/${reviewId}`);
+    assert.equal(getRes.status, 200);
+    const { review } = (await getRes.json()) as { review: ReviewRecord };
+    assert.equal(review.status, "completed");
+    assert.equal(review.verdict, "request_changes");
+    assert.equal(review.pr_title, "Add user search endpoint");
+    assert.equal(review.findings.length, 2);
+    assert.equal(review.findings[0].severity, "critical");
+    assert.match(review.patch_diff, /diff --git a\/src\/users\.ts/);
+    assert.equal(review.session_id, "ses_01test00000000000000000009");
+    assert.equal(review.woke_from, "warm");
+    assert.ok(review.trace && review.trace.spans.length === 2);
+    assert.equal(review.usage.input_tokens, 1800);
+    assert.equal(review.usage.output_tokens, 420);
+
+    // Publish shareable B3IQ Turn Replay
+    const replayRes = await app.request(`/api/reviews/${reviewId}/replay`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    assert.equal(replayRes.status, 201);
+    const replayJson = (await replayRes.json()) as {
+      replay: { id: string; url: string };
+      review: ReviewRecord;
+    };
+    assert.match(replayJson.replay.url, /^https:\/\/usercontent\.b3iq\.app\/r\/rpl_/);
+    assert.equal(replayJson.review.replay_url, replayJson.replay.url);
+
+    // Verify Markdown export includes replay link & patch
+    const mdRes = await app.request(`/api/reviews/${reviewId}/export.md`);
+    assert.equal(mdRes.status, 200);
+    const mdText = await mdRes.text();
+    assert.match(mdText, /SQL injection in findUsers/);
+    assert.match(mdText, /usercontent\.b3iq\.app/);
+
+    // Verify durability by opening a second independent ReviewStore on the same SQLite file
+    const reopened = new ReviewStore(path.join(tempDir, "pr-autopilot.db"));
+    try {
+      const persisted = reopened.getReview(reviewId, true);
+      assert.ok(persisted);
+      assert.equal(persisted.replay_url, replayJson.replay.url);
+      assert.ok((persisted.events?.length ?? 0) >= 5);
+    } finally {
+      reopened.close();
+    }
+  });
+
+  it("verifies GitHub webhook HMAC-SHA256 signatures and triggers reviews on pull_request opened", async () => {
+    const payload = JSON.stringify({
+      action: "opened",
+      number: 77,
+      repository: { full_name: "acme/api-server" },
+      pull_request: {
+        number: 77,
+        title: "Harden webhook auth",
+        html_url: "https://github.com/acme/api-server/pull/77",
+        draft: false,
+      },
+    });
+
+    // Reject bad signature
+    const badSig = await app.request("/api/webhooks/github", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-GitHub-Event": "pull_request",
+        "X-Hub-Signature-256": "sha256=" + "f".repeat(64),
+      },
+      body: payload,
+    });
+    assert.equal(badSig.status, 401);
+
+    // Valid signature triggers 202
+    const goodSig = "sha256=" + createHmac("sha256", webhookSecret).update(payload).digest("hex");
+    const accepted = await app.request("/api/webhooks/github", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-GitHub-Event": "pull_request",
+        "X-GitHub-Delivery": "deliv-123",
+        "X-Hub-Signature-256": goodSig,
+      },
+      body: payload,
+    });
+    assert.equal(accepted.status, 202);
+    const acceptedJson = (await accepted.json()) as { accepted: boolean; review_id: string };
+    assert.equal(acceptedJson.accepted, true);
+
+    const finished = await orchestrator.waitForReview(acceptedJson.review_id);
+    assert.ok(finished);
+    assert.equal(finished.status, "completed");
+    assert.equal(finished.source, "webhook");
+
+    // Ping event ignored cleanly
+    const pingBody = JSON.stringify({ zen: "Keep it simple." });
+    const pingSig = "sha256=" + createHmac("sha256", webhookSecret).update(pingBody).digest("hex");
+    const pingRes = await app.request("/api/webhooks/github", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-GitHub-Event": "ping",
+        "X-Hub-Signature-256": pingSig,
+      },
+      body: pingBody,
+    });
+    assert.equal(pingRes.status, 200);
+    const pingJson = (await pingRes.json()) as { ignored: boolean; reason: string };
+    assert.equal(pingJson.ignored, true);
+    assert.equal(pingJson.reason, "ping");
+  });
+
+  it("evaluates PR diffs through POST /api/eval", async () => {
+    const evalRes = await app.request("/api/eval", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        pr_title: "Add user search endpoint",
+        repo: "acme/api-server",
+        mode: "fix",
+        diff: "diff --git a/src/users.ts b/src/users.ts\n+const sql = `SELECT * FROM users WHERE email='${query}'`;",
+      }),
+    });
+    assert.equal(evalRes.status, 200);
+    const evalJson = (await evalRes.json()) as { status: string; summary: string; findings: unknown[] };
+    assert.equal(evalJson.status, "completed");
+    assert.match(evalJson.summary, /SQL injection/i);
+    assert.ok(evalJson.findings.length >= 1);
+  });
+
+  it("returns honest 503 error instead of faking data when B3IQ gateway is unreachable in live mode", async () => {
+    const offlineDir = mkdtempSync(path.join(tmpdir(), "b3-pr-autopilot-offline-"));
+    const offlineConfig = loadConfig({
+      DATA_DIR: offlineDir,
+      B3IQ_API_URL: "http://127.0.0.1:1",
+      DEMO_MODE: "0",
+    });
+    const offlineStore = new ReviewStore(offlineConfig.dbPath);
+    const offlineOrch = new ReviewOrchestrator(offlineConfig, offlineStore);
+    const offlineApp = createApp(offlineConfig, offlineStore, offlineOrch);
+
+    try {
+      const res = await offlineApp.request("/api/harnesses");
+      assert.equal(res.status, 503);
+      const body = (await res.json()) as { code: string; error: string };
+      assert.equal(body.code, "b3iq_unreachable");
+      assert.match(body.error, /Unable to reach B3IQ gateway/);
+    } finally {
+      await offlineOrch.shutdown();
+      offlineStore.close();
+      rmSync(offlineDir, { recursive: true, force: true });
+    }
+  });
+});
