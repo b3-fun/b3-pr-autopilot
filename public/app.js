@@ -100,20 +100,28 @@ function hideBanner() {
   els.banner.hidden = true;
 }
 
-// Theme toggle synced via <meta name="color-scheme">
-function initThemeToggle() {
+// Theme toggle synced via data-theme and <meta name="color-scheme">
+function applyTheme(theme) {
+  const next = theme === "dark" ? "dark" : "light";
+  document.documentElement.dataset.theme = next;
   const meta = document.querySelector('meta[name="color-scheme"]');
+  if (meta) meta.content = next;
+}
+
+function initThemeToggle() {
+  const initial = document.documentElement.dataset.theme === "dark" ? "dark" : "light";
+  applyTheme(initial);
   els.themeToggle.addEventListener("click", () => {
-    const current = meta.content === "light" ? "light" : "dark";
+    const current = document.documentElement.dataset.theme === "dark" ? "dark" : "light";
     const next = current === "dark" ? "light" : "dark";
-    meta.content = next;
+    applyTheme(next);
     try {
       localStorage.setItem("b3-pr-autopilot-scheme", next);
     } catch {}
   });
   window.addEventListener("storage", (ev) => {
     if (ev.key === "b3-pr-autopilot-scheme" && (ev.newValue === "light" || ev.newValue === "dark")) {
-      meta.content = ev.newValue;
+      applyTheme(ev.newValue);
     }
   });
 }
