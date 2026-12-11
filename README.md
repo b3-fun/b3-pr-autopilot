@@ -1,8 +1,6 @@
 # PR Autopilot
 
-**Autonomous GitHub PR reviewer and patch proposer powered by B3IQ Managed Harnesses (`/v1/agents`) — zero external API keys.**
-
-Paste any public GitHub PR URL or connect a GitHub webhook. PR Autopilot provisions a coding harness (`opencode`, `codex`, `pi`, or `claude-code`), runs the review inside a persistent per-repository Firecracker microVM, streams live `harness.*` tool and model events, extracts Critical/Warning/Nit findings plus a unified diff patch, and publishes a shareable Turn Replay URL.
+**Managed coding harness PR reviewer and patch proposer on B3IQ.** Runs headless `opencode`, `codex`, `pi`, or `claude-code` agents via B3IQ `/v1/agents` with built-in B3IQ MCP tools, inspects live GitHub pull requests, streams turn tool calls & diffs over SSE, publishes shareable terminal replays, and supports GitHub HMAC webhooks.
 
 <a href="https://b3iq.org/deploy?repo=https://github.com/b3-fun/b3-pr-autopilot">
   <picture>
@@ -12,6 +10,14 @@ Paste any public GitHub PR URL or connect a GitHub webhook. PR Autopilot provisi
   </picture>
 </a>
 
+<br/>
+
+![PR Autopilot live on B3IQ](./assets/preview.png)
+
+### Live Walkthrough (Captured with B3IQ Render)
+
+![PR Autopilot animated demo on pr-autopilot.b3iq.app](./assets/demo.gif)
+
 ---
 
 ### Architecture
@@ -20,33 +26,30 @@ Paste any public GitHub PR URL or connect a GitHub webhook. PR Autopilot provisi
 
 | B3IQ Primitive | Role in PR Autopilot | Keys Needed |
 | :--- | :--- | :--- |
-| **Managed Harnesses** | `POST /v1/agents` runs unmodified `opencode`, `codex`, `pi`, or `claude-code` in a warm Firecracker VM per repo | None (`opencode`/`codex`/`claude-code`) |
-| **Built-in Node Model** | `b3os/default` powers keyless code review &amp; patch synthesis with `mcp.b3os: [vision, infer]` | None |
-| **Per-Repo Sleep/Wake** | `POST /v1/agents/{agent}/instances/{owner-repo}/messages` streams live `harness.*` events and sleeps between PRs | None |
-| **Trace &amp; Turn Replay** | `GET /v1/agents/sessions/{id}/trace` + `POST .../replays` publishes shareable `usercontent.b3iq.app` links | None |
-| **Persistent Volume** | `1 GiB` SQLite WAL volume at `/data/pr-autopilot.db` stores review history, findings, patches, and replays | None |
+| **Managed Coding Harnesses** | Provisions & runs `opencode` / `codex` / `pi` / `claude-code` instances via `/v1/agents` | None (`opencode`/`codex` on `b3os/default`) |
+| **Platform Inference** | `b3os/default` powers harness code reasoning and structured review verdicts | None |
+| **Browsers (`vision`)** | Reads public GitHub PR diffs, files, and CI logs with zero GitHub token | None |
+| **Replay + SQLite Volume** | Shareable harness turn links + `1 GiB` `/data` SQLite review & webhook history | None |
 
 ---
 
 ### Quickstart
 
 ```bash
-# Deploy directly from GitHub on B3IQ (zero secrets required for public PRs)
+# Deploy directly from GitHub on B3IQ (zero secrets required)
 npx b3iq deploy https://github.com/b3-fun/b3-pr-autopilot
 
-# Run tests & typecheck locally
-npm install && npm test && npx tsc --noEmit
-
-# Local UI preview
+# Or run locally with tests
+npm install && npm test
 DEMO_MODE=1 npm start   # http://localhost:8000
 ```
 
 <details>
-<summary><strong>API, GitHub Webhooks &amp; Evals</strong></summary>
+<summary><strong>API, Harnesses & Evals</strong></summary>
 
-- **GitHub Webhook:** Point repository `pull_request` webhooks at `POST ./api/webhooks/github` (optional HMAC-SHA256 verification via `GITHUB_WEBHOOK_SECRET`, optional private repo access via `GITHUB_TOKEN`, optional BYO model provider via `B3IQ_PROVIDER_CONNECTION`).
-- **Endpoints:** `GET /healthz`, `GET /api/harnesses`, `POST /api/harnesses/ensure`, `POST /api/reviews`, `GET /api/reviews/:id/stream` (SSE), `POST /api/reviews/:id/replay`, `GET /api/reviews/:id/export.md`, `POST /api/eval`.
-- **Evals:** `b3iq.yaml` wires `evals/cases.jsonl` and `evals/rubric.md` to `POST /api/eval` (`review-quality`).
+- **Harnesses:** `opencode` (default, zero-key), `codex`, `pi`, `claude-code` — configured via `/v1/agents` with built-in `b3os` MCP toolsets.
+- **Endpoints:** `GET /healthz`, `GET /api/harnesses`, `POST /api/reviews`, `GET /api/reviews/:id/stream` (SSE), `POST /api/webhooks/github`, `POST /api/eval`.
+- **CI Evals:** `b3iq.yaml` runs `evals/cases.jsonl` verifying PR review structure and severity tagging.
 
 </details>
 
