@@ -571,6 +571,19 @@ describe("PR Autopilot HTTP API & B3IQ Harness Integration", () => {
     assert.equal(cssRes.status, 200);
     assert.equal(cssRes.headers.get("cache-control"), "private, no-cache");
 
+    const kitRes = await app.request("/b3iq-ui.css");
+    assert.equal(kitRes.status, 200);
+    assert.match(kitRes.headers.get("content-type") ?? "", /text\/css/);
+
+    for (const fontPath of ["/manrope.woff2", "/geist-mono.woff2"]) {
+      const fontRes = await app.request(fontPath);
+      assert.equal(fontRes.status, 200);
+      assert.equal(fontRes.headers.get("content-type"), "font/woff2");
+      assert.equal(fontRes.headers.get("cache-control"), "private, no-cache");
+      const bytes = new Uint8Array(await fontRes.arrayBuffer());
+      assert.equal(Buffer.from(bytes.subarray(0, 4)).toString("ascii"), "wOF2");
+    }
+
     const jsRes = await app.request("/app.js");
     assert.equal(jsRes.status, 200);
     assert.equal(jsRes.headers.get("cache-control"), "private, no-cache");

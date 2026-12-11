@@ -10,12 +10,14 @@ import type { ReviewOrchestrator } from "./orchestrator.ts";
 import { formatReviewMarkdown } from "./parser.ts";
 import type { ReviewMode } from "./types.ts";
 
-const STATIC_FILES: Record<string, { file: string; contentType: string }> = {
+const STATIC_FILES: Record<string, { file: string; contentType: string; binary?: boolean }> = {
   "/": { file: "index.html", contentType: "text/html; charset=utf-8" },
   "/index.html": { file: "index.html", contentType: "text/html; charset=utf-8" },
   "/b3iq-ui.css": { file: "b3iq-ui.css", contentType: "text/css; charset=utf-8" },
   "/styles.css": { file: "styles.css", contentType: "text/css; charset=utf-8" },
   "/app.js": { file: "app.js", contentType: "application/javascript; charset=utf-8" },
+  "/manrope.woff2": { file: "manrope.woff2", contentType: "font/woff2", binary: true },
+  "/geist-mono.woff2": { file: "geist-mono.woff2", contentType: "font/woff2", binary: true },
 };
 
 function errorResponse(err: unknown): { status: number; body: Record<string, unknown> } {
@@ -414,9 +416,13 @@ export function createApp(
   for (const [routePath, meta] of Object.entries(STATIC_FILES)) {
     app.get(routePath, (c) => {
       const fullPath = path.join(config.publicDir, meta.file);
-      const content = readFileSync(fullPath, "utf8");
       c.header("Content-Type", meta.contentType);
       c.header("Cache-Control", "private, no-cache");
+      if (meta.binary) {
+        const bytes = new Uint8Array(readFileSync(fullPath));
+        return c.body(bytes, 200);
+      }
+      const content = readFileSync(fullPath, "utf8");
       return c.body(content, 200);
     });
   }
