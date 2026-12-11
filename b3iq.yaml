@@ -60,6 +60,8 @@ services:
       mode: allowlist
       allow:
         - api.github.com
+        - github.com
+        - patch-diff.githubusercontent.com
         - raw.githubusercontent.com
     restart: on-failure
     drain_s: 30

@@ -142,6 +142,10 @@ export async function fetchPullRequest(
       );
     }
     if (metaRes.status === 403 && bodyText.toLowerCase().includes("rate limit")) {
+      if (base.includes("api.github.com")) {
+        const fallback = await fetchPullRequestFromPatch(pr, options);
+        if (fallback) return fallback;
+      }
       throw new GitHubError(
         "GitHub API rate limit exceeded while fetching PR metadata.",
         429,
@@ -225,6 +229,95 @@ export async function fetchPullRequest(
     additions: Number(meta.additions ?? 0),
     deletions: Number(meta.deletions ?? 0),
     changed_files: Number(meta.changed_files ?? files.length),
+    files,
+    diff: rawDiff,
+    diff_truncated: diffTruncated,
+  };
+}
+
+async function fetchPullRequestFromPatch(
+  pr: ParsedPrUrl,
+  options: GitHubFetchOptions,
+): Promise<PrContext | null> {
+  const patchUrl = `https://github.com/${encodeURIComponent(pr.owner)}/${encodeURIComponent(pr.repo)}/pull/${pr.number}.patch`;
+  let res: Response;
+  try {
+    res = await fetch(patchUrl, {
+      headers: { Accept: "text/plain", "User-Agent": "b3-pr-autopilot/1.0" },
+      redirect: "follow",
+      signal: options.signal,
+    });
+  } catch {
+    return null;
+  }
+  if (!res.ok) return null;
+  const patchText = await res.text();
+  if (!patchText.includes("diff --git ")) return null;
+
+  const headShaMatch = patchText.match(/^From ([0-9a-f]{40})\b/m);
+  const authorMatch = patchText.match(/^From:\s*([^<\n]+)/m);
+  const subjectMatch = patchText.match(/^Subject:\s*(?:\[PATCH[^\]]*\]\s*)?(.+)/m);
+  const diffStart = patchText.indexOf("diff --git ");
+  let rawDiff = diffStart >= 0 ? patchText.slice(diffStart) : patchText;
+
+  const filesMap = new Map<string, PrFileSummary>();
+  let currentFile: PrFileSummary | null = null;
+  let totalAdditions = 0;
+  let totalDeletions = 0;
+  for (const line of rawDiff.split("\n")) {
+    const fileMatch = line.match(/^diff --git a\/(.+?) b\/(.+)$/);
+    if (fileMatch) {
+      const filename = fileMatch[2];
+      currentFile = filesMap.get(filename) ?? {
+        filename,
+        status: "modified",
+        additions: 0,
+        deletions: 0,
+        changes: 0,
+      };
+      filesMap.set(filename, currentFile);
+      continue;
+    }
+    if (!currentFile) continue;
+    if (line.startsWith("new file mode")) currentFile.status = "added";
+    else if (line.startsWith("deleted file mode")) currentFile.status = "removed";
+    else if (line.startsWith("+") && !line.startsWith("+++")) {
+      currentFile.additions += 1;
+      currentFile.changes += 1;
+      totalAdditions += 1;
+    } else if (line.startsWith("-") && !line.startsWith("---")) {
+      currentFile.deletions += 1;
+      currentFile.changes += 1;
+      totalDeletions += 1;
+    }
+  }
+
+  const maxBytes = options.maxDiffBytes ?? 140_000;
+  let diffTruncated = false;
+  if (Buffer.byteLength(rawDiff, "utf8") > maxBytes) {
+    rawDiff =
+      rawDiff.slice(0, maxBytes) +
+      "\n\n... [diff truncated by PR Autopilot at 140 KB; inspect the remaining files directly in the sandbox] ...\n";
+    diffTruncated = true;
+  }
+
+  const files = [...filesMap.values()];
+  return {
+    owner: pr.owner,
+    repo: pr.repo,
+    number: pr.number,
+    slug: pr.slug,
+    canonical_url: pr.canonical_url,
+    title: subjectMatch?.[1]?.trim() || `PR #${pr.number}`,
+    body: "",
+    author: authorMatch?.[1]?.trim() || "unknown",
+    state: "open",
+    head_sha: headShaMatch?.[1] || "",
+    head_ref: `pr-${pr.number}`,
+    base_ref: "main",
+    additions: totalAdditions,
+    deletions: totalDeletions,
+    changed_files: files.length,
     files,
     diff: rawDiff,
     diff_truncated: diffTruncated,
