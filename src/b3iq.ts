@@ -143,6 +143,14 @@ function extractErrorDetails(status: number, rawBody: string, requestId?: string
 
 export function buildAgentDefinition(opts: EnsureAgentOptions): Record<string, unknown> {
   const useProviderKey = Boolean(opts.providerConnection);
+  if (opts.harnessKind === "pi" && !useProviderKey) {
+    throw new B3IQError(
+      'The "pi" harness requires an external Vault provider connection (set B3IQ_PROVIDER_CONNECTION). Use opencode, codex, or claude-code for keyless b3os/default reviews.',
+      422,
+      "provider_connection_required",
+      "Switch to opencode/codex/claude-code or configure B3IQ_PROVIDER_CONNECTION.",
+    );
+  }
   const authProfiles = useProviderKey
     ? {
         default: {
@@ -154,7 +162,7 @@ export function buildAgentDefinition(opts: EnsureAgentOptions): Record<string, u
     : {
         default: {
           type: "node",
-          model: opts.model || "b3iq/default",
+          model: opts.model || "b3os/default",
           label: "B3IQ Built-in Node Model",
         },
       };
@@ -168,7 +176,7 @@ export function buildAgentDefinition(opts: EnsureAgentOptions): Record<string, u
     permissions: opts.permissions ?? "auto",
     mode: "api",
     mcp: {
-      b3iq: {
+      b3os: {
         toolsets: ["vision", "infer"],
       },
     },
@@ -196,14 +204,19 @@ export function buildAgentDefinition(opts: EnsureAgentOptions): Record<string, u
       timeout_s: 900,
     },
     metadata: {
-      app: "b3-pr-autopilot",
+      app: "pr-autopilot",
       harness_kind: opts.harnessKind,
     },
   };
 }
 
-export function agentNameForHarness(kind: HarnessKind, defaultHarness: HarnessKind = "opencode"): string {
-  return kind === defaultHarness ? "pr-autopilot-reviewer" : `pr-autopilot-reviewer-${kind}`;
+export function agentNameForHarness(
+  kind: HarnessKind,
+  defaultHarness: HarnessKind = "opencode",
+  defaultAgentName = "pr-autopilot-reviewer",
+): string {
+  const base = defaultAgentName.trim() || "pr-autopilot-reviewer";
+  return kind === defaultHarness ? base : `${base}-${kind}`;
 }
 
 export class B3IQClient {
@@ -368,18 +381,19 @@ export class B3IQClient {
       "POST",
       "/v1/infer/chat/completions",
       {
-        model: opts.model || "b3iq/default",
+        model: opts.model || "b3os/default",
         messages,
         temperature: opts.temperature ?? 0.1,
         max_tokens: opts.max_tokens ?? 2048,
       },
       opts.signal,
+      this.apiKey ? {} : { Authorization: "Bearer in-sandbox" },
     );
 
     const content = res.choices?.[0]?.message?.content ?? "";
     return {
       content,
-      model: res.model || opts.model || "b3iq/default",
+      model: res.model || opts.model || "b3os/default",
       usage: {
         prompt_tokens: Number(res.usage?.prompt_tokens ?? 0),
         completion_tokens: Number(res.usage?.completion_tokens ?? 0),

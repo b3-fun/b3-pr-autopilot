@@ -208,11 +208,10 @@
 
             <div id="event-stream" class="event-stream" aria-live="polite">
               <div class="empty-state">
-                <p class="empty-title">Ready to orchestrate a per-repo Firecracker microVM</p>
+                <p class="empty-title">Ready to run a per-repo Firecracker microVM</p>
                 <p class="empty-copy">
-                  Paste any public GitHub PR URL above. PR Autopilot provisions the selected B3IQ Managed Harness,
-                  streams live <code>harness.*</code> tool and model events, extracts structured findings, and publishes
-                  a shareable Turn Replay URL.
+                  Paste any public GitHub PR URL above to stream live <code>harness.*</code> tool and model events,
+                  extract structured findings + unified diffs, and publish a shareable Turn Replay.
                 </p>
               </div>
             </div>
@@ -227,7 +226,7 @@
               </div>
               <div class="pane-actions">
                 <button type="button" id="publish-replay-btn" class="btn btn-primary btn-sm" disabled>
-                  Publish Shareable Replay
+                  Publish Replay
                 </button>
                 <a id="export-md-btn" class="btn btn-secondary btn-sm disabled-link" href="#" download aria-disabled="true">
                   Export MD
@@ -309,8 +308,7 @@
               <div id="report-empty" class="empty-state">
                 <p class="empty-title">No review selected</p>
                 <p class="empty-copy">
-                  Findings grouped by Critical, Warning, and Nit plus a copyable unified diff patch will render here as
-                  the coding harness finishes its turn.
+                  Critical, Warning, and Nit findings plus a copyable unified diff patch render here once the harness finishes.
                 </p>
               </div>
             </div>

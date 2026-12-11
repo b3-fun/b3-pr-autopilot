@@ -326,7 +326,7 @@ describe("PR Autopilot HTTP API & B3IQ Harness Integration", () => {
           job_id: sessionId,
           data: JSON.stringify({
             type: "harness.model.completed",
-            model: "b3iq/default",
+            model: "b3os/default",
             duration_ms: 510,
             usage: { input_tokens: 1800, output_tokens: 420 },
             cost_usd: 0,
@@ -444,7 +444,7 @@ describe("PR Autopilot HTTP API & B3IQ Harness Integration", () => {
         res.end(
           JSON.stringify({
             id: "chatcmpl_test",
-            model: "b3iq/default",
+            model: "b3os/default",
             choices: [
               {
                 message: {
@@ -535,7 +535,7 @@ describe("PR Autopilot HTTP API & B3IQ Harness Integration", () => {
       GITHUB_API_URL: githubMock.url,
       GITHUB_WEBHOOK_SECRET: webhookSecret,
       DEFAULT_HARNESS: "opencode",
-      DEFAULT_MODEL: "b3iq/default",
+      DEFAULT_MODEL: "b3os/default",
       DEMO_MODE: "0",
     });
 
@@ -604,9 +604,19 @@ describe("PR Autopilot HTTP API & B3IQ Harness Integration", () => {
     const harnessBody = (createReq.body as Record<string, unknown>).harness as Record<string, unknown>;
     const auth = harnessBody.auth as { profiles: { default: { type: string; model: string } } };
     assert.equal(auth.profiles.default.type, "node");
-    assert.equal(auth.profiles.default.model, "b3iq/default");
-    const mcp = harnessBody.mcp as { b3iq: { toolsets: string[] } };
-    assert.deepEqual(mcp.b3iq.toolsets, ["vision", "infer"]);
+    assert.equal(auth.profiles.default.model, "b3os/default");
+    const mcp = harnessBody.mcp as { b3os: { toolsets: string[] } };
+    assert.deepEqual(mcp.b3os.toolsets, ["vision", "infer"]);
+
+    // Verify pi harness without provider connection fails with crisp 422
+    const piRes = await app.request("/api/harnesses/ensure", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ harness_kind: "pi" }),
+    });
+    assert.equal(piRes.status, 422);
+    const piJson = (await piRes.json()) as { code: string };
+    assert.equal(piJson.code, "provider_connection_required");
 
     // Second call updates via PATCH (200, rev 2)
     const second = await app.request("/api/harnesses/ensure", {

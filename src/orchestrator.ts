@@ -130,7 +130,7 @@ export class ReviewOrchestrator {
       ];
       const harnesses: HarnessCatalogEntry[] = HARNESS_ORDER.map((kind) => {
         const meta = HARNESS_LABELS[kind];
-        const agentName = agentNameForHarness(kind, this.config.defaultHarness);
+        const agentName = agentNameForHarness(kind, this.config.defaultHarness, this.config.defaultAgentName);
         const match = demoAgents.find((a) => a.name === agentName);
         return {
           kind,
@@ -168,9 +168,14 @@ export class ReviewOrchestrator {
     const harnesses: HarnessCatalogEntry[] = HARNESS_ORDER.map((kind) => {
       const remote = catalogMap.get(kind);
       const fallback = HARNESS_LABELS[kind];
-      const agentName = agentNameForHarness(kind, this.config.defaultHarness);
+      const agentName = agentNameForHarness(kind, this.config.defaultHarness, this.config.defaultAgentName);
       const matchedAgent =
-        agentByName.get(agentName) ?? agents.find((a) => a.harness?.kind === kind && a.name.startsWith("pr-autopilot"));
+        agentByName.get(agentName) ??
+        agents.find(
+          (a) =>
+            a.harness?.kind === kind &&
+            (a.name.startsWith("pr-autopilot") || a.name === "reviewer" || a.name === this.config.defaultAgentName),
+        );
       return {
         kind,
         name: remote?.name ?? fallback.name,
@@ -202,7 +207,8 @@ export class ReviewOrchestrator {
     signal?: AbortSignal,
   ): Promise<{ agent: B3IQAgentResponse; action: "created" | "updated"; mode: "demo" | "live" }> {
     const harnessKind = normalizeHarnessKind(input.harness_kind, this.config.defaultHarness);
-    const name = input.name?.trim() || agentNameForHarness(harnessKind, this.config.defaultHarness);
+    const name =
+      input.name?.trim() || agentNameForHarness(harnessKind, this.config.defaultHarness, this.config.defaultAgentName);
     const model = input.model?.trim() || this.config.defaultModel;
 
     if (this.config.demoMode) {
@@ -247,7 +253,7 @@ export class ReviewOrchestrator {
     const mode: ReviewMode = input.mode === "fix" ? "fix" : "review";
     const focus = (input.focus ?? "").trim().slice(0, 1000);
     const model = input.model?.trim() || this.config.providerModel || this.config.defaultModel;
-    const agentName = agentNameForHarness(harnessKind, this.config.defaultHarness);
+    const agentName = agentNameForHarness(harnessKind, this.config.defaultHarness, this.config.defaultAgentName);
     const id = `rev_${randomBytes(8).toString("hex")}`;
     const now = new Date().toISOString();
 

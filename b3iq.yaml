@@ -1,10 +1,10 @@
 version: 1
-name: b3-pr-autopilot
+name: pr-autopilot
 description: Autonomous GitHub PR reviewer and patch proposer powered by B3IQ Managed Harnesses.
 
 infer:
   models:
-    - id: b3iq/default
+    - id: b3os/default
       kind: chat
       needs:
         - tools
@@ -36,7 +36,7 @@ services:
     env:
       DATA_DIR: /data
       DEFAULT_HARNESS: opencode
-      DEFAULT_MODEL: b3iq/default
+      DEFAULT_MODEL: b3os/default
     ports:
       - port: 8000
         access: public
@@ -48,7 +48,7 @@ services:
     vcpu: 2
     memory_mib: 2048
     uses:
-      - model/b3iq/default
+      - model/b3os/default
       - vision
     grant:
       spend_cap_usd: 25

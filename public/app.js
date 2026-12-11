@@ -7,6 +7,7 @@ const state = {
   activeEvents: [],
   severityFilter: "all",
   eventSource: null,
+  pollTimer: null,
   traceOpen: false,
 };
 
@@ -74,6 +75,7 @@ const els = {
 // Relative API helper so app works behind both root domain and /sbx/<host>/<port>/<token>/
 async function apiFetch(relPath, opts = {}) {
   const res = await fetch(`./${relPath.replace(/^\.?\//, "")}`, {
+    cache: "no-store",
     headers: { Accept: "application/json", ...(opts.headers || {}) },
     ...opts,
   });
@@ -261,7 +263,8 @@ async function loadReviews(selectId) {
   if (selectId) {
     await selectReview(selectId);
   } else if (!state.activeReview && state.reviews.length > 0) {
-    await selectReview(state.reviews[0].id);
+    const latestCompleted = state.reviews.find((r) => r.status === "completed") || state.reviews[0];
+    await selectReview(latestCompleted.id);
   }
 }
 
@@ -343,6 +346,10 @@ function closeEventStream() {
     state.eventSource.close();
     state.eventSource = null;
   }
+  if (state.pollTimer) {
+    clearInterval(state.pollTimer);
+    state.pollTimer = null;
+  }
 }
 
 async function selectReview(id) {
@@ -366,6 +373,21 @@ function openReviewStream(reviewId) {
   const lastSeq = state.activeEvents.length > 0 ? state.activeEvents[state.activeEvents.length - 1].seq : 0;
   const es = new EventSource(`./api/reviews/${encodeURIComponent(reviewId)}/stream?after_seq=${lastSeq}`);
   state.eventSource = es;
+  let settled = false;
+
+  const finalize = (finalReview) => {
+    if (settled) return;
+    settled = true;
+    if (finalReview) {
+      state.activeReview = finalReview;
+      if (Array.isArray(finalReview.events) && finalReview.events.length >= state.activeEvents.length) {
+        state.activeEvents = finalReview.events;
+      }
+      upsertHistoryItem(finalReview);
+      renderActiveReview();
+    }
+    closeEventStream();
+  };
 
   es.addEventListener("harness", (ev) => {
     try {
@@ -389,12 +411,10 @@ function openReviewStream(reviewId) {
 
   const handleTerminal = (ev) => {
     try {
-      const finalReview = JSON.parse(ev.data);
-      state.activeReview = finalReview;
-      upsertHistoryItem(finalReview);
-      renderActiveReview();
-    } catch {}
-    closeEventStream();
+      finalize(JSON.parse(ev.data));
+    } catch {
+      finalize(null);
+    }
   };
 
   es.addEventListener("review.completed", handleTerminal);
@@ -404,6 +424,37 @@ function openReviewStream(reviewId) {
       closeEventStream();
     }
   };
+
+  // Lightweight polling fallback guarantees live console updates even behind SSE-buffering proxies.
+  state.pollTimer = setInterval(async () => {
+    if (settled) {
+      closeEventStream();
+      return;
+    }
+    try {
+      const res = await apiFetch(`./api/reviews/${encodeURIComponent(reviewId)}`);
+      const latest = res.ok ? res.data?.review : null;
+      if (!latest) return;
+      if (Array.isArray(latest.events)) {
+        for (const ev of latest.events) {
+          if (!state.activeEvents.some((e) => e.seq === ev.seq)) {
+            state.activeEvents.push(ev);
+            appendEventRow(ev);
+          }
+        }
+      }
+      if (latest.status === "completed" || latest.status === "failed" || latest.status === "canceled") {
+        finalize(latest);
+      } else {
+        state.activeReview = latest;
+        upsertHistoryItem(latest);
+        renderReportHeaderAndMeta();
+        renderTelemetry(latest);
+      }
+    } catch {
+      // Ignore transient poll errors while harness turn is active
+    }
+  }, 750);
 }
 
 function upsertHistoryItem(review) {
@@ -475,7 +526,7 @@ function renderReportHeaderAndMeta() {
 
   // Action buttons
   els.publishReplayBtn.disabled = !r.session_id || r.status === "running" || r.status === "queued";
-  els.publishReplayBtn.textContent = r.replay_url ? "Republish Replay" : "Publish Shareable Replay";
+  els.publishReplayBtn.textContent = r.replay_url ? "Republish Replay" : "Publish Replay";
   els.exportMdBtn.href = `./api/reviews/${encodeURIComponent(r.id)}/export.md`;
   els.exportMdBtn.classList.remove("disabled-link");
   els.exportMdBtn.setAttribute("aria-disabled", "false");
@@ -918,7 +969,7 @@ function initInteractions() {
     els.publishReplayBtn.disabled = false;
 
     if (!res.ok) {
-      els.publishReplayBtn.textContent = "Publish Shareable Replay";
+      els.publishReplayBtn.textContent = "Publish Replay";
       showBanner("error", "Replay Publish Failed", res.data.error || "Unable to publish B3IQ Turn Replay.");
       return;
     }
