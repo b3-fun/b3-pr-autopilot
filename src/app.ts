@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
+import { getCookie, setCookie } from "hono/cookie";
+import { createHash, randomBytes } from "node:crypto";
 import { streamSSE } from "hono/streaming";
 import { B3IQError } from "./b3iq.ts";
 import { normalizeHarnessKind, type AppConfig } from "./config.ts";
@@ -51,6 +53,21 @@ function errorResponse(err: unknown): { status: number; body: Record<string, unk
       code: "internal_error",
     },
   };
+}
+
+// Keep only a digest in SQLite. Rows from before browser ownership was
+// introduced remain on disk and are deliberately absent from public routes.
+function reviewOwner(c: Context, create = false): string {
+  let key = getCookie(c, "pr_history");
+  if (!key || !/^[0-9a-f]{64}$/.test(key)) {
+    if (!create) return "";
+    key = randomBytes(32).toString("hex");
+    setCookie(c, "pr_history", key, {
+      path: "/", httpOnly: true, sameSite: "Strict", maxAge: 60 * 60 * 24 * 30,
+      secure: new URL(c.req.url).protocol === "https:" || c.req.header("x-forwarded-proto") === "https",
+    });
+  }
+  return createHash("sha256").update(key).digest("hex");
 }
 
 export function createApp(
@@ -140,6 +157,35 @@ export function createApp(
     }
   });
 
+  app.post("/api/review-diff", async (c) => {
+    c.header("Cache-Control", "private, no-store");
+    const body = await c.req.json().catch(() => null);
+    if (typeof body?.diff !== "string") return c.json({ error: "A diff is required." }, 400);
+    try {
+      const review = await orchestrator.reviewPasted(
+        body.diff, body.mode === "fix" ? "fix" : "review",
+        typeof body.focus === "string" ? body.focus : "", c.req.raw.signal,
+      );
+      return c.json({ review });
+    } catch (err) {
+      const mapped = errorResponse(err);
+      return c.json(mapped.body, mapped.status as 400 | 500);
+    }
+  });
+
+  app.use("/api/reviews/*", async (c, next) => {
+    await next();
+    c.header("Cache-Control", "private, no-store, no-transform");
+  });
+
+  // Apply the same check to detail, stream, export, deletion and replay.
+  app.use("/api/reviews/:id/*", async (c, next) => {
+    if (!store.isOwner(c.req.param("id"), reviewOwner(c))) {
+      return c.json({ error: "Review not found.", code: "review_not_found" }, 404);
+    }
+    await next();
+  });
+
   // Launch a new PR review
   app.post("/api/reviews", async (c) => {
     let body: Record<string, unknown>;
@@ -149,7 +195,8 @@ export function createApp(
       return c.json({ error: "Invalid JSON request body.", code: "invalid_json" }, 400);
     }
 
-    const prUrl = typeof body.pr_url === "string" ? body.pr_url.trim() : "";
+    const sample = body?.sample === true || config.demoMode;
+    const prUrl = body?.sample === true ? "https://github.com/sample/catalog/pull/42" : typeof body?.pr_url === "string" ? body.pr_url.trim() : "";
     if (!prUrl) {
       return c.json({ error: "pr_url is required.", code: "missing_pr_url" }, 400);
     }
@@ -160,14 +207,18 @@ export function createApp(
     const model = typeof body.model === "string" ? body.model : undefined;
 
     try {
+      const owner = reviewOwner(c, true);
       const review = orchestrator.startReview({
         pr_url: prUrl,
+        sample,
+        owner,
         harness_kind: harnessKind,
         mode,
-        focus,
-        model,
+        focus: sample ? "" : focus,
+        model: sample ? undefined : model,
         source: body.source === "api" ? "api" : "ui",
       });
+      store.setOwner(review.id, owner);
       return c.json({ review }, 201);
     } catch (err) {
       const mapped = errorResponse(err);
@@ -180,7 +231,7 @@ export function createApp(
     const limitRaw = Number(c.req.query("limit") ?? "50");
     const limit = Number.isFinite(limitRaw) ? limitRaw : 50;
     const repo = c.req.query("repo")?.trim() || undefined;
-    const reviews = store.listReviews(limit, repo);
+    const reviews = store.listReviews(limit, repo, reviewOwner(c));
     return c.json({ reviews, total: reviews.length });
   });
 
@@ -341,6 +392,9 @@ export function createApp(
 
   // GitHub webhook endpoint with HMAC-SHA256 verification
   app.post("/api/webhooks/github", async (c) => {
+    if (!config.githubWebhookSecret) {
+      return c.json({ error: "Webhook signing is not configured.", code: "webhook_disabled" }, 403);
+    }
     const rawBody = await c.req.text();
     const signature = c.req.header("X-Hub-Signature-256");
     const eventName = c.req.header("X-GitHub-Event");
@@ -369,12 +423,15 @@ export function createApp(
     }
 
     try {
+      const owner = reviewOwner(c, true);
       const review = orchestrator.startReview({
+        owner,
         pr_url: trigger.pr_url,
         harness_kind: config.defaultHarness,
         mode: "review",
         source: "webhook",
       });
+      store.setOwner(review.id, owner);
       return c.json(
         {
           accepted: true,

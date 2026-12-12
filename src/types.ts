@@ -8,7 +8,17 @@ export type FindingSeverity = "critical" | "warning" | "nit";
 
 export type ReviewVerdict = "approve" | "comment" | "request_changes";
 
+export interface ReviewInput {
+  source: "github" | "patch" | "sample" | "paste";
+  diff: string;
+  bytes: number;
+  total_bytes: number;
+  sha256: string;
+  truncated: boolean;
+}
+
 export interface ReviewFinding {
+  input_row?: number | null;
   severity: FindingSeverity;
   title: string;
   file: string;
@@ -141,9 +151,11 @@ export interface PrContext {
   files: PrFileSummary[];
   diff: string;
   diff_truncated: boolean;
+  input: ReviewInput;
 }
 
 export interface ReviewRecord {
+  input?: ReviewInput;
   id: string;
   pr_url: string;
   repo_owner: string;

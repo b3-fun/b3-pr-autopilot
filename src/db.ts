@@ -5,6 +5,7 @@ import type {
   HarnessEventRecord,
   HarnessKind,
   ReviewFinding,
+  ReviewInput,
   ReviewMode,
   ReviewRecord,
   ReviewStatus,
@@ -41,6 +42,7 @@ export interface CreateReviewRowInput {
 }
 
 export interface UpdateReviewPatch {
+  input?: ReviewInput;
   pr_title?: string;
   pr_author?: string;
   pr_head_sha?: string;
@@ -154,6 +156,16 @@ export class ReviewStore {
         completed_at TEXT
       );
 
+      CREATE TABLE IF NOT EXISTS review_owners (
+        review_id TEXT PRIMARY KEY REFERENCES reviews(id) ON DELETE CASCADE,
+        owner TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS review_owners_by_owner ON review_owners(owner);
+      CREATE TABLE IF NOT EXISTS review_inputs (
+        review_id TEXT PRIMARY KEY REFERENCES reviews(id) ON DELETE CASCADE,
+        input_json TEXT NOT NULL
+      );
+
       CREATE TABLE IF NOT EXISTS review_events (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         review_id TEXT NOT NULL REFERENCES reviews(id) ON DELETE CASCADE,
@@ -233,6 +245,10 @@ export class ReviewStore {
       values.push(val);
     };
 
+    if (patch.input) {
+      this.db.prepare("INSERT OR IGNORE INTO review_inputs SELECT id, ? FROM reviews WHERE id = ?")
+        .run(JSON.stringify(patch.input), id);
+    }
     if (patch.pr_title !== undefined) push("pr_title", patch.pr_title);
     if (patch.pr_author !== undefined) push("pr_author", patch.pr_author);
     if (patch.pr_head_sha !== undefined) push("pr_head_sha", patch.pr_head_sha);
@@ -311,14 +327,32 @@ export class ReviewStore {
       | undefined;
     if (!row) return null;
     const review = this.hydrate(row);
+    // Only detail responses include the snapshot, never the history index.
+    const snapshot = this.db.prepare("SELECT input_json FROM review_inputs WHERE review_id = ?").get(id);
+    if (snapshot) review.input = safeJsonParse<ReviewInput | undefined>(snapshot.input_json, undefined);
     if (includeEvents) {
       review.events = this.getEvents(id);
     }
     return review;
   }
 
-  listReviews(limit = 50, repoFilter?: string): ReviewRecord[] {
+  setOwner(id: string, owner: string): void {
+    this.db.prepare("INSERT INTO review_owners(review_id,owner) VALUES (?,?)").run(id, owner);
+  }
+
+  isOwner(id: string, owner: string): boolean {
+    return Boolean(this.db.prepare("SELECT 1 FROM review_owners WHERE review_id = ? AND owner = ?").get(id, owner));
+  }
+
+  listReviews(limit = 50, repoFilter?: string, owner?: string): ReviewRecord[] {
     const bounded = Math.max(1, Math.min(200, Math.trunc(limit)));
+    if (owner !== undefined) {
+      const rows = this.db.prepare(
+        `SELECT r.* FROM reviews r JOIN review_owners o ON r.id = o.review_id
+         WHERE o.owner = ? AND (? IS NULL OR r.repo_slug = ?) ORDER BY r.created_at DESC LIMIT ?`
+      ).all(owner, repoFilter ?? null, repoFilter ?? null, bounded);
+      return rows.map(row => this.hydrate(row));
+    }
     const rows = repoFilter
       ? (this.db
           .prepare("SELECT * FROM reviews WHERE repo_slug = ? ORDER BY created_at DESC LIMIT ?")

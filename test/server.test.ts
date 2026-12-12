@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
@@ -9,7 +9,8 @@ import { createApp } from "../src/app.ts";
 import { B3IQClient, B3IQError } from "../src/b3iq.ts";
 import { loadConfig } from "../src/config.ts";
 import { ReviewStore } from "../src/db.ts";
-import { parsePrUrl, verifyGitHubSignature } from "../src/github.ts";
+import { captureInput, groundReview, linkFindings } from "../src/evidence.ts";
+import { parsePrUrl, verifyGitHubSignature, extractWebhookPr } from "../src/github.ts";
 import { ReviewOrchestrator } from "../src/orchestrator.ts";
 import { extractTrailingJsonObject, parseReviewOutput } from "../src/parser.ts";
 import type { ReviewRecord } from "../src/types.ts";
@@ -46,6 +47,33 @@ function readBody(req: http.IncomingMessage): Promise<string> {
 }
 
 describe("PR Autopilot unit helpers", () => {
+  it("keeps an exact UTF-8 prefix and never approves a partial diff", () => {
+    const raw = "+café\r\n+" + "😃".repeat(40_000);
+    const input = captureInput(raw, "github");
+    assert.equal(input.diff, "+café\r\n");
+    assert.equal(input.total_bytes, Buffer.byteLength(raw));
+    assert.equal(input.bytes, Buffer.byteLength(input.diff));
+    assert.equal(input.sha256, createHash("sha256").update(input.diff).digest("hex"));
+    assert.equal(input.truncated, true);
+    assert.equal(captureInput("+😃😃", "patch", 7).diff, "+😃");
+    const result = groundReview(input, { verdict: "approve", summary: "", findings: [], tests_run: [], patch_diff: input.diff });
+    assert.equal(result.verdict, "comment");
+    assert.equal(result.patch_diff, "");
+  });
+
+  it("matches only unique new-side hunk rows with a real path and a positive integer line", () => {
+    const raw = "--- a/old.ts\n+++ b/new.ts\n@@ -9,2 +9,2 @@\n-old\n+fresh\n other\n@@ -41 +41 @@\n-red\n+blue\n";
+    const finding = { file: "./new.ts", line: 41, title: "Check this", severity: "nit" as const, explanation: "", suggestion: "" };
+    const mapped = linkFindings(captureInput(raw, "paste"), [
+      finding, { ...finding, line: 9 }, { ...finding, file: "old.ts" }, { ...finding, line: 40 },
+    ]);
+    assert.deepEqual(mapped.map(f => f.input_row), [9, 5, null, null]);
+    assert.equal(linkFindings(captureInput(raw + raw, "patch"), [finding])[0].input_row, null);
+    const out = parseReviewOutput(JSON.stringify({ findings: [{ ...finding, line: -1, input_row: 5 }] }));
+    assert.equal(out.findings[0].line, null);
+    assert.equal(out.findings[0].input_row, undefined);
+  });
+
   it("parses valid GitHub PR URLs and rejects invalid ones", () => {
     const parsed = parsePrUrl("https://github.com/b3-fun/b3-pr-autopilot/pull/42/files");
     assert.equal(parsed.owner, "b3-fun");
@@ -539,7 +567,7 @@ describe("PR Autopilot HTTP API & B3IQ Harness Integration", () => {
             state: "open",
             user: { login: "octocat" },
             head: { sha: "deadbeef123456", ref: "feat/user-search" },
-            base: { ref: "main" },
+            base: { ref: "main", repo: { private: url.pathname.endsWith("/456") } },
             additions: 12,
             deletions: 2,
             changed_files: 1,
@@ -702,10 +730,23 @@ describe("PR Autopilot HTTP API & B3IQ Harness Integration", () => {
     assert.equal(launch.status, 201);
     const launchData = (await launch.json()) as { review: ReviewRecord };
     const reviewId = launchData.review.id;
-    assert.equal(launchData.review.instance_key, "acme-api-server");
+    assert.match(launchData.review.instance_key, /^acme-api-server-[0-9a-f]{24}$/);
+    const setCookie = launch.headers.get("set-cookie")!;
+    assert.match(setCookie, /HttpOnly/i);
+    assert.match(setCookie, /SameSite=Strict/i);
+    const headers = { Cookie: setCookie.split(";")[0] };
+    const index = await app.request("/api/reviews", { headers });
+    assert.equal((await index.json() as { total: number }).total, 1);
+    const stranger = { Cookie: "pr_history=" + "b".repeat(64) };
+    const empty = await app.request("/api/reviews?repo=acme/api-server", { headers: stranger });
+    assert.equal((await empty.json() as { total: number }).total, 0);
+    for (const [suffix, method] of [["", "GET"], ["/stream", "GET"], ["/export.md", "GET"], ["", "DELETE"], ["/replay", "POST"]]) {
+      const denied = await app.request("/api/reviews/" + reviewId + suffix, { method, headers: stranger });
+      assert.equal(denied.status, 404, method + suffix);
+    }
 
     // Stream SSE events until terminal review.completed
-    const sseRes = await app.request(`/api/reviews/${reviewId}/stream`);
+    const sseRes = await app.request(`/api/reviews/${reviewId}/stream`, { headers });
     assert.equal(sseRes.status, 200);
     assert.match(sseRes.headers.get("content-type") ?? "", /text\/event-stream/);
     const sseBody = await sseRes.text();
@@ -715,12 +756,20 @@ describe("PR Autopilot HTTP API & B3IQ Harness Integration", () => {
     assert.match(sseBody, /event: review\.completed/);
 
     // Verify full persisted review via GET
-    const getRes = await app.request(`/api/reviews/${reviewId}`);
+    const getRes = await app.request(`/api/reviews/${reviewId}`, { headers });
     assert.equal(getRes.status, 200);
     const { review } = (await getRes.json()) as { review: ReviewRecord };
     assert.equal(review.status, "completed");
     assert.equal(review.verdict, "request_changes");
     assert.equal(review.pr_title, "Add user search endpoint");
+    assert.ok(review.input);
+    assert.equal(review.input.source, "github");
+    assert.equal(review.input.truncated, false);
+    assert.ok(review.input.diff.includes("+  return db.prepare(sql).all()"));
+    assert.notEqual(review.input.diff, review.patch_diff);
+    assert.equal(review.findings[0].input_row, 6);
+    assert.equal(review.findings[1].input_row, null);
+    assert.equal(store.listReviews().find(r => r.id === reviewId)?.input, undefined);
     assert.equal(review.findings.length, 2);
     assert.equal(review.findings[0].severity, "critical");
     assert.match(review.patch_diff, /diff --git a\/src\/users\.ts/);
@@ -733,7 +782,7 @@ describe("PR Autopilot HTTP API & B3IQ Harness Integration", () => {
     // Publish shareable B3IQ Turn Replay
     const replayRes = await app.request(`/api/reviews/${reviewId}/replay`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { ...headers, "Content-Type": "application/json" },
       body: JSON.stringify({}),
     });
     assert.equal(replayRes.status, 201);
@@ -745,10 +794,13 @@ describe("PR Autopilot HTTP API & B3IQ Harness Integration", () => {
     assert.equal(replayJson.review.replay_url, replayJson.replay.url);
 
     // Verify Markdown export includes replay link & patch
-    const mdRes = await app.request(`/api/reviews/${reviewId}/export.md`);
+    const mdRes = await app.request(`/api/reviews/${reviewId}/export.md`, { headers });
     assert.equal(mdRes.status, 200);
     const mdText = await mdRes.text();
     assert.match(mdText, /SQL injection in findUsers/);
+    assert.ok(mdText.includes(review.input.sha256));
+    assert.match(mdText, /unverified/);
+    assert.match(mdText, /Input row 6/);
     assert.match(mdText, /usercontent\.b3iq\.app/);
 
     // Verify durability by opening a second independent ReviewStore on the same SQLite file
@@ -757,6 +809,7 @@ describe("PR Autopilot HTTP API & B3IQ Harness Integration", () => {
       const persisted = reopened.getReview(reviewId, true);
       assert.ok(persisted);
       assert.equal(persisted.replay_url, replayJson.replay.url);
+      assert.deepEqual(persisted.input, review.input);
       assert.ok((persisted.events?.length ?? 0) >= 5);
     } finally {
       reopened.close();
@@ -825,6 +878,50 @@ describe("PR Autopilot HTTP API & B3IQ Harness Integration", () => {
     const pingJson = (await pingRes.json()) as { ignored: boolean; reason: string };
     assert.equal(pingJson.ignored, true);
     assert.equal(pingJson.reason, "ping");
+  });
+
+  it("keeps pasted changes out of shared history and labels evidence from direct inference", async () => {
+    const count = store.listReviews().length;
+    const diff = "--- a/src/users.ts\r\n+++ b/src/users.ts\r\n@@ -13 +13 @@\r\n-old\r\n+unique_local_content\r\n";
+    const res = await app.request("/api/review-diff", { method: "POST", body: JSON.stringify({ diff }) });
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get("cache-control") ?? "", /no-store/);
+    const { review } = await res.json() as { review: ReviewRecord };
+    assert.equal(review.input?.diff, diff);
+    assert.equal(review.input?.source, "paste");
+    assert.equal(review.findings[0].input_row, 5);
+    assert.equal(review.id, undefined);
+    assert.equal(store.listReviews().length, count);
+    assert.equal(JSON.stringify(store.listReviews()).includes("unique_local_content"), false);
+    for (const bad of ["plain text", diff + 'const password = "test-value-only"']) {
+      const invalid = await app.request("/api/review-diff", { method: "POST", body: JSON.stringify({ diff: bad }) });
+      assert.equal(invalid.status, 400);
+    }
+  });
+
+  it("can inspect a local sample in live mode without sending a turn or keeping form input", async () => {
+    const res = await app.request("/api/reviews", { method: "POST", body: JSON.stringify({ sample: true, mode: "fix", focus: "note" }) });
+    assert.equal(res.status, 201);
+    const { review } = await res.json() as { review: ReviewRecord };
+    const result = await orchestrator.waitForReview(review.id);
+    assert.equal(result?.input?.source, "sample");
+    assert.equal(result?.focus, "");
+    assert.ok(result?.patch_diff);
+    await assert.rejects(orchestrator.publishReplay(review.id), /Sample reviews/);
+  });
+
+  it("blocks private source and credential-like focus before sharing evidence", async () => {
+    const pr_url = "https://github.com/acme/api-server/pull/456";
+    assert.equal(extractWebhookPr("pull_request", {
+      action: "opened", repository: { private: true }, pull_request: { html_url: pr_url },
+    }).ignoredReason, "private_repository");
+    const started = orchestrator.startReview({ pr_url });
+    const result = await orchestrator.waitForReview(started.id);
+    assert.equal(result?.status, "failed");
+    assert.equal(result?.error_code, "private_repository");
+    assert.equal(result?.input, undefined);
+    assert.equal(result?.raw_output, "");
+    assert.throws(() => orchestrator.startReview({ pr_url, focus: 'api_key = "test-value-only"' }), /credential/);
   });
 
   it("evaluates PR diffs through POST /api/eval", async () => {
@@ -975,6 +1072,7 @@ describe("PR Autopilot HTTP API & B3IQ Harness Integration", () => {
       assert.equal(finished.status, "completed");
       assert.equal(finished.verdict, "request_changes");
       assert.match(finished.summary, /Direct inference fallback/);
+      assert.equal(finished.input?.source, "github");
       assert.equal(retryTestCalls, 3);
 
       // Exhausted 429 concurrency_limited surfaces clear human-readable text

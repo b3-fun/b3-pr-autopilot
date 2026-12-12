@@ -25,8 +25,25 @@ jobs:
       - name: Typecheck and run test suite
         run: npm run typecheck && npm test
 
-      - name: Deploy service to B3IQ
+      - name: Check deployment configuration
+        id: deployment
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         env:
+          HAS_DEPLOY_KEY: ${{ secrets.B3IQ_API_KEY != '' }}
+        run: |
+          if [ "$HAS_DEPLOY_KEY" = "true" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Deployment skipped. Configure the B3IQ_API_KEY secret to enable B3IQ deployments."
+          fi
+
+      - name: Install B3IQ CLI
+        if: steps.deployment.outputs.enabled == 'true'
+        working-directory: ${{ runner.temp }}
+        run: npm install --global --prefix "$RUNNER_TEMP/b3iq-cli" --ignore-scripts --no-audit --no-fund b3iq@0.3.4
+
+      - name: Deploy to B3IQ
+        if: steps.deployment.outputs.enabled == 'true'
+        env:
           B3IQ_API_KEY: ${{ secrets.B3IQ_API_KEY }}
-        run: npx -y @b3iq/cli apply --yes
+        run: exec "$RUNNER_TEMP/b3iq-cli/bin/b3iq" apply --yes

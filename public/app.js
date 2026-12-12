@@ -1,6 +1,8 @@
 const state = {
   harness: "opencode",
   mode: "review",
+  paste: false,
+  demo: false,
   harnesses: [],
   reviews: [],
   activeReview: null,
@@ -79,6 +81,10 @@ const els = {
   patchRawCode: document.getElementById("patch-raw-code"),
   patchViewer: document.getElementById("patch-viewer"),
   reportEmpty: document.getElementById("report-empty"),
+  execution: document.getElementById("execution-body"),
+  executionToggle: document.getElementById("execution-toggle"),
+  detail: document.getElementById("finding-detail"),
+  back: document.getElementById("return-finding"),
   toastRegion: document.getElementById("toast-region"),
 };
 
@@ -289,6 +295,16 @@ async function loadSystemInfo() {
   const health = await apiFetch("./healthz");
   if (health.ok) {
     const mode = health.data.mode || "live";
+    state.demo = mode === "demo";
+    els.webhookInfoBtn.hidden = !health.data.webhook_signature_required;
+    if (state.demo) {
+      els.prUrlInput.type = "text";
+      els.prUrlInput.value = "Catalog #42 · Pagination";
+      document.querySelector(".shortcut-kbd").hidden = true;
+      els.prUrlInput.readOnly = true;
+      document.getElementById("url-mode").textContent = "Sample PR";
+    }
+    syncSource();
     els.modeText.textContent = mode === "demo" ? "Demo" : "Ready";
     els.modeStatus.dataset.tone = mode === "demo" ? "warning" : "live";
     if (health.data.default_harness) {
@@ -315,6 +331,8 @@ async function refreshHarnesses() {
   const res = await apiFetch("./api/harnesses");
   if (res.ok && Array.isArray(res.data.harnesses) && res.data.harnesses.length > 0) {
     state.harnesses = res.data.harnesses;
+    state.direct = res.data.harnesses_enabled === false;
+    syncSource();
     renderHarnessSelect();
     if (res.data.harnesses_enabled === false) {
       showBanner(
@@ -343,7 +361,7 @@ function renderHarnessSelect() {
   for (const h of state.harnesses) {
     const opt = document.createElement("option");
     opt.value = h.kind;
-    opt.textContent = h.kind;
+    opt.textContent = agentLabel(h.kind);
     opt.title = `${h.name} v${h.default_version}${h.agent_provisioned ? ` · rev ${h.agent_revision}` : " · provisions on first run"}`;
     if (state.harness === h.kind) opt.selected = true;
     els.harnessSelect.append(opt);
@@ -412,7 +430,7 @@ function renderHistoryList() {
   if (filtered.length === 0) {
     const empty = document.createElement("div");
     empty.className = "empty-hint";
-    empty.textContent = filter ? "No matching reviews." : "No reviews persisted yet. Launch a PR review to start.";
+    empty.textContent = filter ? "No matching reviews." : "No reviews yet.";
     els.historyList.append(empty);
     return;
   }
@@ -448,7 +466,9 @@ function renderHistoryList() {
     meta.className = "history-meta";
 
     const leftMeta = document.createElement("span");
-    leftMeta.textContent = `${r.harness_kind} · ${r.mode === "fix" ? "Fix" : "Review"}`;
+    const path = reviewPath(r, r.events || []);
+    const label = path === "direct" ? "Direct" : path === "sample" ? "Sample" : agentLabel(r.harness_kind);
+    leftMeta.textContent = `${label} · ${r.mode === "fix" ? "Fix" : "Review"}`;
 
     const rightMeta = document.createElement("span");
     rightMeta.className = "tabular-nums";
@@ -523,7 +543,7 @@ function openReviewStream(reviewId) {
   let settled = false;
 
   const finalize = (finalReview) => {
-    if (settled) return;
+    if (settled || state.activeReview?.id !== reviewId) return;
     settled = true;
     if (finalReview) {
       state.activeReview = finalReview;
@@ -538,6 +558,7 @@ function openReviewStream(reviewId) {
 
   es.addEventListener("harness", (ev) => {
     try {
+      if (state.activeReview?.id !== reviewId) return;
       const record = JSON.parse(ev.data);
       if (!state.activeEvents.some((e) => e.seq === record.seq)) {
         state.activeEvents.push(record);
@@ -549,6 +570,7 @@ function openReviewStream(reviewId) {
 
   es.addEventListener("review.updated", (ev) => {
     try {
+      if (state.activeReview?.id !== reviewId) return;
       const updated = mergeLiveMeters(state.activeReview, JSON.parse(ev.data));
       state.activeReview = updated;
       upsertHistoryItem(updated);
@@ -582,7 +604,7 @@ function openReviewStream(reviewId) {
     try {
       const res = await apiFetch(`./api/reviews/${encodeURIComponent(reviewId)}`);
       const latest = res.ok ? res.data?.review : null;
-      if (!latest) return;
+      if (!latest || state.activeReview?.id !== reviewId) return;
       let added = false;
       if (Array.isArray(latest.events)) {
         for (const ev of latest.events) {
@@ -623,6 +645,17 @@ function renderActiveReview() {
   const r = state.activeReview;
   if (!r) return;
 
+  const running = ["queued", "running"].includes(r.status);
+  resetPlayback();
+  state.traceOpen = false;
+  els.traceDrawer.hidden = true;
+  els.toggleTraceBtn.setAttribute("aria-pressed", "false");
+  document.querySelector(".console-grid").hidden = false;
+  document.querySelector(".pane-report").hidden = running;
+  document.getElementById("review-example").hidden = true;
+  document.getElementById("review-heading").hidden = true;
+  document.querySelector(".pane-timeline").hidden = Boolean(r.transient);
+  setExecutionExpanded(false);
   renderReportHeaderAndMeta();
   renderTelemetry(r);
   renderEventStream(state.activeEvents, false);
@@ -653,7 +686,9 @@ function renderReportHeaderAndMeta() {
 
   // Verdict pill on Review panel left
   els.verdictPill.hidden = false;
-  if (r.verdict) {
+  if (r.preview) {
+    setPillContent(els.verdictPill, { text: "Preview", tone: "quiet" });
+  } else if (r.verdict) {
     const verdictMap = {
       approve: { text: "Approved", tone: "success", icon: "check" },
       comment: { text: "Comment", tone: "warning", icon: "warn" },
@@ -689,6 +724,18 @@ function renderReportHeaderAndMeta() {
   const branchText = r.pr_head_ref ? `${r.pr_head_ref} → ${r.pr_base_ref || "main"}` : r.harness_kind;
   els.prBranchMeta.textContent = r.pr_author ? `@${r.pr_author} · ${branchText}` : branchText;
 
+  if (r.transient || r.input?.source === "sample") {
+    els.prTitleLink.removeAttribute("href");
+    els.prTitleLink.textContent = r.transient ? "Pasted diff" : "Sample · " + r.pr_title;
+    els.prBranchMeta.textContent = r.transient ? (r.preview ? "Local preview" : "Direct inference · " + r.model) + " · Omitted from history" : "Offline example · No GitHub request";
+    els.prDiffstat.hidden = Boolean(r.transient);
+  } else if (r.pr_head_sha) {
+    els.prBranchMeta.textContent += " · " + r.pr_head_sha.slice(0, 8);
+  }
+  els.exportMdBtn.hidden = Boolean(r.transient);
+  els.publishReplayBtn.hidden = els.copyReplayBtn.hidden = Boolean(
+    r.transient || reviewPath(r, state.activeEvents) !== "managed" || !r.session_id
+  );
   // Export menu items
   els.reviewExportTrigger.setAttribute("aria-disabled", "false");
   els.copyReplayBtn.disabled = !r.replay_url;
@@ -699,6 +746,150 @@ function renderReportHeaderAndMeta() {
   els.exportMdBtn.classList.remove("disabled-link");
   els.exportMdBtn.setAttribute("aria-disabled", "false");
   els.exportJsonBtn.disabled = false;
+}
+
+function agentLabel(kind) {
+  return { opencode:"OpenCode", codex:"Codex", pi:"Pi", "claude-code":"Claude Code" }[kind] || kind || "Agent";
+}
+
+function reviewPath(r, events) {
+  if (r.input?.source === "sample" || r.session_id?.startsWith("ses_demo")) return "sample";
+  if (events.some(e => e.type === "autopilot.harness.fallback")) return "direct";
+  if (r.session_id || events.some(e => e.type === "harness.turn.started")) return "managed";
+  if (["queued", "running"].includes(r.status)) return "starting";
+  return "unknown";
+}
+
+// The short trail is a selection of actual records. The complete event list
+// remains available below, including tool payloads and any setup failures.
+function stepList(events) {
+  const labels = {
+    "autopilot.github.fetch":"Fetch PR", "autopilot.github.ready":"Diff loaded",
+    "autopilot.harness.ensure":"Set up agent", "autopilot.harness.ready":"Agent ready",
+    "autopilot.harness.fallback":"Fallback", "session.waking":"Wake session",
+    "harness.turn.started":"Start turn", "harness.model.completed":"Model response",
+    "harness.turn.completed":"Turn complete", "harness.turn.failed":"Turn failed",
+    "autopilot.error":"Error",
+  };
+  const steps = [];
+  for (const ev of events) {
+    let title = labels[ev.type];
+    if (ev.type === "harness.tool.requested") title = ev.tool_name || "Tool request";
+    if (ev.type === "harness.tool.completed") {
+      // Pair only immediately adjacent requests to avoid attributing concurrent tools.
+      const prev = steps.at(-1);
+      const paired = prev?.event.type === "harness.tool.requested" && prev.event.tool_name === ev.tool_name
+        && Number.isFinite(ev.seq) && ev.seq === prev.event.seq + 1;
+      const input = paired ? steps.pop().event.tool_input : ev.tool_input;
+      title = typeof input === "string" && /^git diff |^git fetch /.test(input) ? "Read diff"
+        : typeof input === "string" && /^npm test\b/.test(input) ? "Test command" : ev.tool_name || "Tool result";
+      steps.push({title, event:ev, input});
+      continue;
+    }
+    if (title) steps.push({ title, event:ev });
+  }
+  return steps.length > 5 ? [steps[0], ...steps.slice(-4)] : steps;
+}
+
+const playButton = document.getElementById("play-events");
+const stageList = document.getElementById("agent-stages");
+const stepDetail = document.getElementById("agent-detail");
+let replayTimer;
+function resetPlayback() {
+  clearTimeout(replayTimer);
+  replayTimer = null;
+  playButton.textContent = "Replay steps";
+  stepDetail.hidden = true;
+  stageList.querySelectorAll("button").forEach(btn => btn.setAttribute("aria-pressed", "false"));
+}
+
+function inspectStep(button) {
+  const {title, event:ev, input} = button.step;
+  stageList.querySelectorAll("button").forEach(btn => btn.setAttribute("aria-pressed", String(btn === button)));
+  document.getElementById("step-name").textContent = title + " · " + ev.type;
+  document.getElementById("step-body").textContent = [
+    ev.summary, input || ev.tool_input, ev.tool_output, ev.text,
+  ].filter(Boolean).join("\n");
+  stepDetail.hidden = false;
+}
+
+playButton.addEventListener("click", () => {
+  const playing = Boolean(replayTimer);
+  resetPlayback();
+  if (playing) return;
+  playButton.textContent = "Stop replay";
+  const buttons = [...stageList.querySelectorAll("button")];
+  let index = 0;
+  function advance() {
+    if (index >= buttons.length) {
+      replayTimer = null;
+      playButton.textContent = "Replay steps";
+      return;
+    }
+    inspectStep(buttons[index++]);
+    replayTimer = setTimeout(advance, 1550);
+  }
+  advance();
+});
+document.getElementById("step-close").addEventListener("click", () => {
+  stageList.querySelector('[aria-pressed="true"]')?.focus();
+  resetPlayback();
+});
+
+function renderSteps(events) {
+  const r = state.activeReview;
+  if (!r || r.transient) return;
+  const path = reviewPath(r, events);
+  const agent = agentLabel(r.harness_kind);
+  const fallback = path === "direct";
+  const name = document.getElementById("agent-name");
+  name.textContent = fallback ? r.model || "Model" : agent;
+  const badge = document.getElementById("agent-mode");
+  badge.textContent = { sample:"Simulated trace", managed:"Managed harness", direct:"Direct inference",
+    starting:"Requested", unknown:"No confirmed session" }[path];
+  badge.dataset.tone = fallback ? "warning" : path === "managed" ? "brand" : "quiet";
+  const note = document.getElementById("agent-note");
+  note.textContent = fallback ? `${agent} unavailable. Direct model fallback · No managed session.`
+    : path === "sample" ? "Offline example · Commands and timings are simulated."
+    : path === "managed" ? [r.agent_name, r.model].filter(Boolean).join(" · ")
+    : r.status === "failed" ? r.error_message || "Review failed before the session started."
+    : events.at(-1)?.summary || (path === "starting" ? "Preparing review…" : "No execution details saved.");
+  note.hidden = !note.textContent;
+  const steps = stepList(events);
+  const active = ["queued", "running"].includes(r.status);
+  playButton.hidden = active || steps.length < 2;
+  stageList.hidden = steps.length === 0;
+  const selected = stageList.querySelector('[aria-pressed="true"]')?.step?.event;
+  const focused = stageList.contains(document.activeElement);
+  const buttons = steps.map((step, i) => {
+    const ev = step.event;
+    const failed = /(error|failed)/i.test(ev.type + " " + (ev.tool_status || ""));
+    const button = document.createElement("button");
+    button.type = "button";
+    button.step = step;
+    button.title = ev.summary || ev.type;
+    button.setAttribute("aria-pressed", "false");
+    button.dataset.tone = failed ? "error" : active && i === steps.length-1 ? "running" : "normal";
+    const title = document.createElement("strong");
+    title.textContent = step.title;
+    const info = document.createElement("span");
+    info.textContent = failed ? "Failed" : Number.isFinite(ev.duration_ms) ? formatDuration(ev.duration_ms) : formatClock(ev.ts);
+    button.append(title, info);
+    button.addEventListener("click", () => {
+      const close = button.getAttribute("aria-pressed") === "true";
+      resetPlayback();
+      if (!close) inspectStep(button);
+    });
+    return button;
+  });
+  stageList.replaceChildren(...buttons);
+  const match = selected && buttons.find(btn => btn.step.event === selected);
+  if (match) {
+    inspectStep(match);
+    if (focused) match.focus({preventScroll:true});
+  } else if (selected) {
+    stepDetail.hidden = true;
+  }
 }
 
 function formatDuration(ms) {
@@ -716,7 +907,7 @@ function formatCompactTokens(total) {
 
 function formatCost(usd) {
   const num = Number(usd || 0);
-  if (!Number.isFinite(num) || num <= 0) return "Included";
+  if (!Number.isFinite(num) || num <= 0) return "Cost unavailable";
   if (num < 0.01) return "<$0.01";
   return `$${num.toFixed(2)}`;
 }
@@ -734,9 +925,10 @@ function renderTelemetry(r) {
   const totalTok = inTok + outTok;
 
   els.execMetaLine.hidden = false;
-  els.metaInstance.textContent = r.instance_key || "—";
+  renderSteps(state.activeEvents);
+  els.metaInstance.textContent = reviewPath(r, state.activeEvents) === "direct" ? "Direct inference" : r.instance_key || "—";
   els.metaTokens.textContent = formatCompactTokens(totalTok);
-  els.metaCost.textContent = formatCost(usage.cost_usd);
+  els.metaCost.textContent = reviewPath(r, state.activeEvents) === "sample" ? "Simulated usage" : formatCost(usage.cost_usd);
 
   const ms = timing.wall_ms ?? timing.harness_ms ?? null;
   const wake = formatWakeLabel(r.woke_from, r.status);
@@ -862,11 +1054,13 @@ function buildWaterfallRow(ev, { startMs, totalSpanMs, maxBarMs, compact = false
 }
 
 function renderEventStream(events, autoScroll = false) {
+  renderSteps(events);
   els.eventStream.innerHTML = "";
   if (!events || events.length === 0) {
     const empty = document.createElement("div");
     empty.className = "empty-hint";
-    empty.textContent = "Waiting for harness events…";
+    empty.textContent = ["running", "queued"].includes(state.activeReview?.status)
+      ? "Waiting for events…" : "No events recorded.";
     els.eventStream.append(empty);
     return;
   }
@@ -1024,15 +1218,37 @@ function renderTraceWaterfall(r) {
   }
 }
 
+function renderEvidence(r) {
+  const input = r.input;
+  const coverage = document.getElementById("coverage");
+  coverage.dataset.partial = String(Boolean(input?.truncated));
+  document.getElementById("download-input").hidden = !input;
+  document.getElementById("digest").hidden = !input;
+  document.getElementById("digest").open = false;
+  document.getElementById("digest-value").textContent = input?.sha256 ?? "";
+  if (!input) {
+    coverage.textContent = "Input unavailable · Locations unverified";
+    return;
+  }
+  const source = { github: "GitHub diff", patch: "Patch series", sample: "Sample diff", paste: "Pasted diff" }[input.source];
+  const bytes = input.bytes.toLocaleString();
+  coverage.textContent = input.truncated
+    ? "Partial input · " + bytes + " of " + input.total_bytes.toLocaleString() + " bytes · Check remaining changes"
+    : source + " · " + bytes + " bytes";
+}
+
 function renderReportContent(r) {
   els.reportEmpty.hidden = true;
+  renderEvidence(r);
+  document.getElementById("open-proposal").hidden = r.status !== "completed" || !r.patch_diff?.trim();
 
-  if (r.status === "failed") {
+  if (r.status === "failed" || r.status === "canceled") {
+    document.getElementById("proposal").hidden = true;
     els.summarySection.hidden = false;
-    if (els.summaryHeading) els.summaryHeading.textContent = "Review failed";
+    if (els.summaryHeading) els.summaryHeading.textContent = r.status === "canceled" ? "Review canceled" : "Review failed";
     const errPrefix = r.error_code ? `[${r.error_code}] ` : "";
     els.summaryText.className = "summary-text banner";
-    els.summaryText.textContent = `${errPrefix}${r.error_message || "Harness execution failed."}`;
+    els.summaryText.textContent = `${errPrefix}${r.error_message || (r.status === "canceled" ? "The review was stopped." : "Review failed.")}`;
     els.testsRunList.hidden = true;
     els.findingsSection.hidden = true;
     els.patchSection.hidden = true;
@@ -1048,7 +1264,7 @@ function renderReportContent(r) {
 
   if (Array.isArray(r.tests_run) && r.tests_run.length > 0) {
     els.testsRunList.hidden = false;
-    els.testsRunList.innerHTML = "";
+    els.testsRunList.textContent = r.input?.source === "sample" ? "Sample command · Not run" : "Model reports · Unverified";
     for (const cmd of r.tests_run) {
       const chip = document.createElement("span");
       chip.className = "test-chip";
@@ -1056,7 +1272,8 @@ function renderReportContent(r) {
       els.testsRunList.append(chip);
     }
   } else {
-    els.testsRunList.hidden = true;
+    els.testsRunList.hidden = Boolean(r.preview);
+    els.testsRunList.textContent = "No tests reported";
   }
 
   // Findings — hide severity filter completely when findings.length === 0
@@ -1070,19 +1287,20 @@ function renderReportContent(r) {
   els.countWarning.textContent = String(warnCount);
   els.countNit.textContent = String(nitCount);
   els.severityTabs.hidden = findings.length === 0;
-  renderFilteredFindings(findings);
 
-  // Unified Diff / Patch — accurate heading for review vs fix mode
-  if (r.patch_diff && r.patch_diff.trim()) {
-    els.patchSection.hidden = false;
-    const isProposedPatch = r.mode === "fix";
-    els.patchHeading.textContent = isProposedPatch ? "Proposed unified patch" : "Reviewed PR diff";
-    els.copyPatchLabel.textContent = isProposedPatch ? "Copy patch" : "Copy diff";
-    els.patchRawCode.textContent = r.patch_diff;
-    renderDiffViewer(r.patch_diff);
-  } else {
-    els.patchSection.hidden = true;
-  }
+  const proposal = document.getElementById("proposal");
+  proposal.hidden = !r.patch_diff?.trim();
+  proposal.open = false;
+  document.getElementById("proposal-raw").textContent = r.patch_diff || "";
+  renderDiffViewer(r.patch_diff || "", document.getElementById("proposal-viewer"));
+  els.patchHeading.textContent = r.input ? "Input diff" : "Finding details";
+  els.patchRawCode.textContent = r.input?.diff || "";
+  renderDiffViewer(els.patchRawCode.textContent, els.patchViewer);
+  els.patchViewer.hidden = !els.patchRawCode.textContent;
+  document.getElementById("copy-patch-btn").hidden = els.patchViewer.hidden;
+  els.findingsSection.hidden = Boolean(r.preview);
+  document.querySelector(".review-grid").classList.toggle("preview", Boolean(r.preview));
+  renderFilteredFindings(findings);
 }
 
 function renderFilteredFindings(findings) {
@@ -1092,13 +1310,16 @@ function renderFilteredFindings(findings) {
       : findings.filter((f) => f.severity === state.severityFilter);
 
   els.findingsList.innerHTML = "";
+  els.patchSection.hidden = els.patchViewer.hidden && visible.length === 0 && document.getElementById("proposal").hidden;
+  els.detail.hidden = true;
+  els.patchViewer.querySelector(".diff-target")?.classList.remove("diff-target");
   if (visible.length === 0) {
     if (state.activeReview?.status === "completed" && state.severityFilter === "all") {
       const clean = document.createElement("div");
       clean.className = "findings-clean-row";
       clean.appendChild(makeSvgIcon("check", 14));
       const msg = document.createElement("span");
-      msg.textContent = "No defects flagged in this pull request";
+      msg.textContent = "No findings reported for this input";
       clean.appendChild(msg);
       els.findingsList.append(clean);
       return;
@@ -1127,8 +1348,12 @@ function renderFilteredFindings(findings) {
     const row = document.createElement("li");
     row.className = "finding-row";
 
-    const head = document.createElement("div");
+    const head = document.createElement("button");
     head.className = "finding-head";
+    head.type = "button";
+    head.setAttribute("aria-controls", "patch-section");
+    head.setAttribute("aria-pressed", "false");
+    head.addEventListener("click", () => inspectFinding(f, head, true));
 
     const titleWrap = document.createElement("div");
     titleWrap.className = "finding-title-wrap";
@@ -1149,55 +1374,84 @@ function renderFilteredFindings(findings) {
 
     head.append(titleWrap, loc);
 
-    const exp = document.createElement("p");
-    exp.className = "finding-explanation";
-    exp.textContent = f.explanation;
-
-    row.append(head, exp);
-
-    if (f.suggestion) {
-      const sug = document.createElement("p");
-      sug.className = "finding-suggestion";
-      sug.textContent = `Suggested fix: ${f.suggestion}`;
-      row.append(sug);
-    }
-
+    row.append(head);
     ul.append(row);
   }
 
   els.findingsList.append(ul);
+  inspectFinding(visible[0], ul.querySelector("button"), false);
 }
 
-function renderDiffViewer(diffText) {
-  els.patchViewer.innerHTML = "";
+function inspectFinding(f, trigger, moveFocus) {
+  els.findingsList.querySelector('[aria-pressed="true"]')?.setAttribute("aria-pressed", "false");
+  trigger.setAttribute("aria-pressed", "true");
+  els.detail.hidden = false;
+  document.getElementById("finding-location").textContent = f.line ? f.file + ":" + f.line : f.file;
+  document.getElementById("finding-text").textContent = f.explanation;
+  document.getElementById("suggestion").textContent = f.suggestion ? "Suggested fix · " + f.suggestion : "";
+  els.patchViewer.querySelector(".diff-target")?.classList.remove("diff-target");
+  const target = f.input_row && state.activeReview?.input ? els.patchViewer.children[f.input_row - 1] : null;
+  document.getElementById("line-note").textContent = target ? ""
+    : els.patchViewer.hidden ? "No saved input." : "No unique match in the input. Verify this location manually.";
+  if (target) target.classList.add("diff-target");
+  els.patchViewer.scrollTop = target
+    ? target.getBoundingClientRect().top - els.patchViewer.getBoundingClientRect().top + els.patchViewer.scrollTop - els.patchViewer.clientHeight / 2 : 0;
+  els.patchViewer.scrollLeft = 0;
+  if (moveFocus) {
+    const focusTarget = els.patchViewer.hidden ? els.back : els.patchViewer;
+    focusTarget.focus({ preventScroll: true });
+    els.patchSection.scrollIntoView({ block: "nearest" });
+  }
+}
+
+function setExecutionExpanded(open) {
+  els.execution.hidden = !open;
+  els.executionToggle.textContent = open ? "Hide trace" : "Show trace";
+  els.executionToggle.setAttribute("aria-expanded", String(open));
+  els.toggleTraceBtn.hidden = !open;
+}
+
+
+function renderDiffViewer(diffText, viewer) {
+  viewer.replaceChildren();
+  if (!diffText) return;
+  const fragment = document.createDocumentFragment();
   const lines = diffText.replace(/\r\n/g, "\n").split("\n");
-  let lineNo = 0;
-
+  let oldLine = 0, newLine = 0, oldRemaining = 0, remaining = 0;
   for (const line of lines) {
-    lineNo += 1;
     const row = document.createElement("div");
-    let cls = "diff-line";
-    if (line.startsWith("diff --git") || line.startsWith("--- ") || line.startsWith("+++ ")) {
-      cls += " diff-file";
-    } else if (line.startsWith("@@")) {
-      cls += " diff-hunk";
-    } else if (line.startsWith("+")) {
-      cls += " diff-add";
-    } else if (line.startsWith("-")) {
-      cls += " diff-del";
-    }
-    row.className = cls;
-
     const gutter = document.createElement("span");
     gutter.className = "diff-gutter tabular-nums";
-    gutter.textContent = String(lineNo);
-
+    row.className = "diff-line";
+    const hunk = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line);
+    if (line.startsWith("diff --git ")) {
+      oldRemaining = remaining = 0;
+      row.classList.add("diff-file");
+    } else if (!oldRemaining && !remaining && (line.startsWith("--- ") || line.startsWith("+++ "))) {
+      row.classList.add("diff-file");
+    } else if (hunk) {
+      oldLine = Number(hunk[1]);
+      oldRemaining = Number(hunk[2] ?? 1);
+      newLine = Number(hunk[3]);
+      remaining = Number(hunk[4] ?? 1);
+      row.classList.add("diff-hunk");
+    } else if ((oldRemaining || remaining) && /^[+ -]/.test(line)) {
+      if (line[0] !== "+") {
+        if (oldRemaining > 0) oldRemaining--;
+        gutter.textContent = String(oldLine++);
+      } else row.classList.add("diff-add");
+      if (line[0] !== "-") {
+        if (remaining > 0) remaining--;
+        gutter.textContent = String(newLine++);
+      } else row.classList.add("diff-del");
+    }
     const code = document.createElement("span");
     code.textContent = line || " ";
 
     row.append(gutter, code);
-    els.patchViewer.append(row);
+    fragment.append(row);
   }
+  viewer.append(fragment);
 }
 
 function formatClock(iso) {
@@ -1217,8 +1471,62 @@ function syncSeverityTabSelection() {
   });
 }
 
-// Wire controls
+function syncSource() {
+  const paste = state.paste;
+  document.getElementById("url-mode").setAttribute("aria-pressed", String(!paste));
+  document.getElementById("paste-mode").setAttribute("aria-pressed", String(paste));
+  document.getElementById("pasted-diff").hidden = !paste;
+  els.prUrlInput.closest(".input-url").hidden = paste;
+  els.harnessSelect.hidden = paste || Boolean(state.direct);
+  els.ensureBtn.hidden = paste || state.demo || Boolean(state.direct);
+  els.focusToggleBtn.hidden = state.demo;
+  document.querySelector('[aria-label="Review mode"]').hidden = paste && state.demo;
+  document.getElementById("review-example").hidden = paste || Boolean(state.activeReview);
+  document.getElementById("source-hint").textContent = paste
+    ? state.demo ? "Preview only · No model call or history" : "Sent to inference only. Remove secrets before pasting."
+    : state.demo ? "Simulated steps · Choose Fix for a patch"
+    : state.direct ? "Direct inference fallback · No managed agent"
+    : "Run sets up the selected agent. History stays in this browser.";
+  if (!els.launchBtn.disabled) els.launchBtnLabel.textContent = paste && state.demo ? "Preview" : "Run";
+}
+
 function initInteractions() {
+  for (const id of ["paste-mode", "url-mode"]) {
+    document.getElementById(id).addEventListener("click", () => {
+      if (state.paste !== (id === "paste-mode")) {
+        els.focusInput.value = "";
+        els.focusInput.dispatchEvent(new Event("input"));
+      }
+      state.paste = id === "paste-mode";
+      syncSource();
+      (state.paste ? document.getElementById("pasted-diff") : els.prUrlInput).focus();
+    });
+  }
+  document.getElementById("open-proposal").addEventListener("click", () => {
+    const panel = document.getElementById("proposal");
+    panel.open = true;
+    panel.querySelector("summary").focus({ preventScroll: true });
+    panel.scrollIntoView({ block: "center" });
+  });
+  document.getElementById("download-input").addEventListener("click", () => {
+    const input = state.activeReview?.input;
+    if (!input) return;
+    const url = URL.createObjectURL(new Blob([input.diff], { type: "text/plain;charset=utf-8" }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "input-" + input.sha256.slice(0, 12) + ".diff";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+  document.getElementById("sample-pr").addEventListener("click", () => {
+    void startReview(true);
+  });
+  els.executionToggle.addEventListener("click", () => setExecutionExpanded(els.execution.hidden));
+  const returnToFinding = () => els.findingsList.querySelector('[aria-pressed="true"]')?.focus();
+  els.back.addEventListener("click", returnToFinding);
+  els.patchSection.addEventListener("keydown", event => {
+    if (event.key === "Escape") returnToFinding();
+  });
   els.bannerClose.addEventListener("click", hideBanner);
 
   els.sidebarToggle.addEventListener("click", () => {
@@ -1360,11 +1668,22 @@ function initInteractions() {
   });
 
   // Launch Review Form
-  els.reviewForm.addEventListener("submit", async (ev) => {
+  els.reviewForm.addEventListener("submit", (ev) => {
     ev.preventDefault();
+    void startReview(false);
+  });
+
+  async function startReview(sample) {
+    if (els.launchBtn.disabled) return;
     hideBanner();
-    const prUrl = els.prUrlInput.value.trim();
-    if (!prUrl) {
+    const prUrl = sample || state.demo ? "https://github.com/sample/catalog/pull/42" : els.prUrlInput.value.trim();
+    const paste = state.paste;
+    const diff = document.getElementById("pasted-diff").value;
+    if (paste && !diff.trim()) {
+      showBanner("error", "Diff required", "Paste the output of git diff.");
+      return;
+    }
+    if (!paste && !prUrl) {
       showBanner("error", "PR URL required", "Paste a GitHub PR URL like https://github.com/owner/repo/pull/123.");
       els.prUrlInput.focus();
       return;
@@ -1374,19 +1693,19 @@ function initInteractions() {
     els.launchBtnLabel.textContent = "Starting…";
     let res;
     try {
-      res = await apiFetch("./api/reviews", {
+      res = await apiFetch(paste ? "./api/review-diff" : "./api/reviews", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          pr_url: prUrl,
+          ...(sample ? { sample: true } : paste ? { diff } : { pr_url: prUrl }),
           harness_kind: state.harness,
-          mode: state.mode,
-          focus: els.focusInput.value.trim(),
+          mode: sample ? "fix" : state.mode,
+          focus: sample ? "" : els.focusInput.value.trim(),
         }),
       });
     } finally {
       els.launchBtn.disabled = false;
-      els.launchBtnLabel.textContent = "Run";
+      syncSource();
     }
 
     if (!res.ok) {
@@ -1395,15 +1714,21 @@ function initInteractions() {
     }
 
     const review = res.data.review;
+    closeEventStream();
     state.activeReview = review;
-    state.activeEvents = [];
+    state.activeEvents = review.events || [];
     state.severityFilter = "all";
     state.setupExpanded = false;
     syncSeverityTabSelection();
-    upsertHistoryItem(review);
+    if (review.transient) {
+      document.getElementById("pasted-diff").value = "";
+      renderHistoryList();
+    } else {
+      upsertHistoryItem(review);
+    }
     renderActiveReview();
-    openReviewStream(review.id);
-  });
+    if (!review.transient) openReviewStream(review.id);
+  }
 
   // Publish Shareable Replay
   els.publishReplayBtn.addEventListener("click", async () => {
@@ -1423,8 +1748,9 @@ function initInteractions() {
         return;
       }
 
-      state.activeReview = res.data.review;
       upsertHistoryItem(res.data.review);
+      if (state.activeReview?.id !== res.data.review.id) return;
+      state.activeReview = res.data.review;
       renderReportHeaderAndMeta();
       toast("Replay published — link ready in Export");
     } finally {
@@ -1441,7 +1767,7 @@ function initInteractions() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `${state.activeReview.repo_name}-pr-${state.activeReview.pr_number}.json`;
+    a.download = state.activeReview.transient ? "pasted-review.json" : `${state.activeReview.repo_name}-pr-${state.activeReview.pr_number}.json`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   });

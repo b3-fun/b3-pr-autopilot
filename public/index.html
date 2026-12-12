@@ -31,12 +31,10 @@
             <path d="M2.5 4h11M2.5 8h11M2.5 12h11" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
           </svg>
         </button>
-        <div class="b3-brand-mark brand-mark" aria-hidden="true">
-          <svg width="28" height="28" viewBox="0 0 28 28" fill="none">
-            <g transform="translate(14 14) scale(0.072) translate(-160.41 -103.17)">
-              <path d="M231.076 91.958H237.162C243.305 91.958 247.826 91.4364 250.724 90.3931C253.738 89.3499 255.244 86.51 255.244 81.8734C255.244 76.5413 254.201 73.0638 252.115 71.441C250.028 69.7023 245.45 68.8329 238.379 68.8329H236.814L219.246 68.3113L204.287 68.8329C199.187 68.8329 195.303 69.7602 192.637 71.6149C190.087 73.3536 188.812 76.6572 188.812 81.5256V84.6553H156.124C156.124 70.7455 158.326 61.1245 162.731 55.7924C167.252 50.4603 174.265 47.3886 183.77 46.5772C193.391 45.6498 198.671 45.1282 203.076 45.0123C207.597 44.7805 213.393 44.6646 220.463 44.6646H225.158L250.376 45.1862C263.59 45.1862 273.153 47.4465 279.065 51.9672C285.093 56.372 288.106 64.9497 288.106 77.7004C288.106 81.4097 287.875 84.5394 287.411 87.0895C286.947 89.6397 285.904 92.1319 284.281 94.5661C282.774 96.8844 279.876 98.797 275.588 100.304C270.487 101.695 266.894 102.68 264.807 103.26C274.892 104.419 281.789 106.737 285.498 110.215C289.208 113.576 291.062 120.241 291.062 130.21C291.062 140.411 288.164 148.235 282.369 153.683C276.689 159.015 264.46 161.681 245.681 161.681H219.942L199.418 161.507C184.118 161.507 172.932 159.421 165.861 155.248C158.906 150.959 155.428 141.628 155.428 127.254L155.776 120.995H187.595C187.595 127.138 188.638 131.485 190.725 134.035C192.811 136.469 196.868 137.687 202.896 137.687L221.333 137.86H239.074L243.073 138.034C247.594 138.034 251.187 137.281 253.853 135.774C256.635 134.267 258.026 131.311 258.026 126.906C258.026 122.038 256.925 118.734 254.723 116.996C252.52 115.141 248.927 114.214 243.943 114.214L235.423 114.388H209.336V91.958H231.076Z" fill="#ffffff"/>
-              <path d="M29.7458 45.4004H125.369C138.707 45.4004 145.983 46.613 152.046 49.5579C161.4 54.4083 165.211 62.2037 165.211 76.9282C165.211 91.6527 160.014 99.7944 149.101 101.873C160.014 104.731 165.038 113.306 165.038 130.11C165.038 146.913 161.227 152.11 152.046 156.96C146.676 159.732 138.707 160.944 125.369 160.944H29.7458V45.4004ZM114.455 91.4794C121.211 91.4794 123.636 91.133 125.888 90.0936C128.66 88.5345 130.392 85.4164 130.392 81.4321C130.392 77.4478 128.14 73.2903 124.329 71.9045C122.077 71.2116 120.345 71.0384 113.589 71.0384H64.0453V91.4794H114.455ZM114.455 135.133C121.211 135.133 123.636 134.787 125.888 133.747C128.66 132.188 130.392 129.07 130.392 125.086C130.392 121.102 128.14 116.944 124.329 115.558C122.077 114.865 120.345 114.692 113.589 114.692H64.0453V135.133H114.455Z" fill="#ffffff"/>
-            </g>
+        <div class="b3-brand-mark b3-product brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M7 10v12 M4 7a3 3 0 1 0 6 0 3 3 0 1 0-6 0 M4 25a3 3 0 1 0 6 0 3 3 0 1 0-6 0 M25 14v-3q0-4-4-4h-7l3-3m-3 3 3 3" />
+            <path class="signal" stroke-width="2.45" d="M15 21l4 4 8-8" />
           </svg>
         </div>
         <span class="brand-title">PR Autopilot</span>
@@ -76,7 +74,7 @@
           <input id="history-filter" class="b3-input b3-sunken" data-size="sm" type="search" placeholder="Filter repo or PR…" aria-label="Filter review history">
         </div>
         <div id="history-list" class="history-list" role="list">
-          <div class="empty-hint">No reviews persisted yet. Launch a PR review to start.</div>
+          <div class="empty-hint">No reviews yet.</div>
         </div>
         <div class="sidebar-footer">
           <button type="button" id="webhook-info-btn" class="b3-btn b3-btn-ghost sidebar-webhook-btn" data-size="sm">
@@ -93,6 +91,15 @@
 
       <main class="main-stage">
         <section class="launcher b3-card" aria-label="Launch pull request review">
+          <h1 class="b3-title" id="review-heading">Review a pull request</h1>
+          <div class="review-example input-options">
+            <div class="b3-seg" role="group" aria-label="Review source">
+              <button type="button" id="url-mode" class="source-btn" aria-pressed="true">Public PR</button>
+              <button type="button" id="paste-mode" class="source-btn" aria-pressed="false">Paste diff</button>
+            </div>
+            <span id="source-hint">Saved to this browser’s review history.</span>
+          </div>
+          <textarea id="pasted-diff" class="b3-input b3-sunken" hidden rows="6" autocomplete="off" spellcheck="false" aria-label="Unified diff" placeholder="Paste the output of git diff here"></textarea>
           <form id="review-form" class="action-bar" novalidate>
             <div class="input-group input-url">
               <label for="pr-url-input" class="sr-only">GitHub pull request URL</label>
@@ -168,15 +175,35 @@
           </div>
         </section>
 
-        <section class="console-grid" aria-label="Live review console">
+        <section class="b3-card review-preview" id="review-example" aria-label="Sample code review">
+          <div class="sample-summary">
+            <span class="b3-group-label">Sample review · Catalog #42</span>
+            <h2>Where did the last item go?</h2>
+            <p>Page one should return red and green. A single subtraction skips green entirely.</p>
+            <button id="sample-pr" type="button" class="b3-btn b3-btn-raised">Watch a sample review <span aria-hidden="true">→</span></button>
+          </div>
+          <div class="sample-hunk">
+            <header><span>src/catalog.ts</span><span>Line 12</span></header>
+            <code>  const start = page * size;</code>
+            <code class="before">− return items.slice(start, start + size <strong>- 1</strong>);</code>
+            <code class="after">+ return items.slice(start, start + size);</code>
+            <footer><span>Before <b>red</b></span><span>After <b>red</b> <b>green</b></span></footer>
+          </div>
+        </section>
+
+        <section class="console-grid" hidden aria-label="Live review console">
           <!-- Left pane: Execution Stream + Hairline Waterfall -->
           <div class="pane pane-timeline b3-card" data-kind="box">
             <div class="b3-panel-head pane-header">
               <div class="pane-title-group">
-                <h2 class="pane-heading">Execution</h2>
+                <h2 id="agent-name" class="pane-heading">Execution</h2>
+                <span id="agent-mode" class="b3-pill" data-tone="quiet"></span>
                 <span id="stream-status-text" class="pane-status-text tabular-nums" data-tone="quiet">Idle</span>
               </div>
               <div class="pane-actions">
+                <button type="button" id="play-events" class="b3-btn b3-btn-raised" data-size="sm" hidden
+                  title="Replay saved events locally without running the review again">Replay steps</button>
+                <button type="button" id="execution-toggle" class="b3-btn b3-btn-ghost" data-size="sm" aria-controls="execution-body" aria-expanded="true">Hide trace</button>
                 <button type="button" id="toggle-trace-btn" class="b3-btn b3-btn-raised" data-size="sm" aria-pressed="false" disabled>
                   <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
                     <path d="M2.5 4h5M2.5 8h9M5.5 12h8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
@@ -186,7 +213,18 @@
               </div>
             </div>
 
-            <div class="pane-inner">
+            <div class="agent-strip">
+              <div id="agent-stages" aria-label="Review steps"></div>
+              <div id="agent-detail" hidden>
+                <div class="agent-detail-head">
+                  <strong id="step-name"></strong>
+                  <button type="button" class="b3-btn b3-btn-quiet" data-size="xs" id="step-close">Close</button>
+                </div>
+                <pre id="step-body" tabindex="0"></pre>
+              </div>
+              <p id="agent-note" hidden></p>
+            </div>
+            <div id="execution-body" class="pane-inner">
               <div id="exec-meta-line" class="exec-meta-line" hidden aria-label="Turn telemetry">
                 <span id="meta-instance" class="mono">—</span>
                 <span class="meta-dot" aria-hidden="true">·</span>
@@ -205,12 +243,11 @@
 
               <div id="event-stream" class="event-stream" aria-live="polite">
                 <div class="b3-well empty-well">
-                  <p class="empty-title">Ready to run a per-repo Firecracker microVM</p>
-                  <p class="empty-copy">
-                    Paste any public GitHub PR URL above to stream live <code>harness.*</code> tool and model events,
-                    extract structured findings and unified diffs, and publish a shareable Turn Replay.
-                  </p>
-                </div>
+                  <svg class="illustration" viewBox="0 0 320 160" aria-hidden="true" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M30 80H290M80 80C140 80 119 32 168 32H238" stroke="#6484fa" stroke-width="6" stroke-linecap="round"/>
+<g stroke="#3959cd" fill="#eef1ff" stroke-width="5"><circle cx="48" cy="80" r="13"/><circle cx="160" cy="80" r="13"/><circle cx="238" cy="32" r="13"/><circle cx="269" cy="80" r="13"/></g>
+<path d="M48 101v18h160" stroke="#92a6f7" stroke-dasharray="5 5" stroke-width="3"/><circle cx="215" cy="119" r="7" fill="#617ef4"/></svg><p class="empty-title">Review a pull request</p>
+                  <p class="empty-copy">Paste a public GitHub PR link above to follow the review as it runs.</p>
+                  </div>
               </div>
             </div>
           </div>
@@ -276,9 +313,16 @@
                 <div id="summary-section" class="report-section" hidden>
                   <span id="summary-heading" class="b3-label">Summary</span>
                   <p id="summary-text" class="summary-text"></p>
+                  <div id="proof" class="input-options">
+                    <span id="coverage"></span>
+                    <button id="open-proposal" type="button" class="b3-btn b3-btn-raised" data-size="xs" aria-controls="proposal" hidden>Inspect patch</button>
+                    <button id="download-input" type="button" class="b3-btn b3-btn-raised" data-size="xs">Download diff</button>
+                    <details id="digest"><summary>SHA-256</summary><code id="digest-value"></code></details>
+                  </div>
                   <div id="tests-run-list" class="tests-list" hidden></div>
                 </div>
 
+                <div class="review-grid">
                 <div id="findings-section" class="report-section" hidden>
                   <div class="section-bar">
                     <span class="b3-label">Findings</span>
@@ -294,7 +338,7 @@
 
                 <div id="patch-section" class="report-section" hidden>
                   <div class="section-bar">
-                    <span id="patch-heading" class="b3-label">Reviewed PR diff</span>
+                    <span id="patch-heading" class="b3-label">Input diff</span>
                     <span class="copy-wrap">
                       <button type="button" id="copy-patch-btn" class="b3-btn b3-btn-raised" data-size="xs" command="--copy" commandfor="patch-raw-code" aria-label="Copy diff">
                         <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -306,16 +350,36 @@
                       <span class="copy-tip" role="status"></span>
                     </span>
                   </div>
+                  <div class="finding-detail" id="finding-detail" hidden>
+                    <div class="section-bar">
+                      <strong id="finding-location"></strong>
+                      <button id="return-finding" type="button" class="b3-btn b3-btn-raised" data-size="xs">Back to findings</button>
+                    </div>
+                    <p id="finding-text"></p>
+                    <p id="suggestion"></p>
+                    <p class="b3-label" id="line-note" role="status"></p>
+                  </div>
                   <pre id="patch-raw-code" class="sr-only" tabindex="-1"></pre>
-                  <div id="patch-viewer" class="diff-viewer" tabindex="0" aria-label="Unified diff viewer"></div>
+                  <div id="patch-viewer" class="diff-viewer" tabindex="0" aria-label="Input diff"></div>
+                  <details id="proposal" hidden>
+                    <summary>Proposed patch</summary>
+                    <div class="section-bar">
+                      <span class="b3-label">Check locally before applying</span>
+                      <span class="copy-wrap">
+                        <button type="button" class="b3-btn b3-btn-raised" data-size="xs" command="--copy" commandfor="proposal-raw">Copy patch</button>
+                        <span class="copy-tip" role="status"></span>
+                      </span>
+                    </div>
+                    <pre id="proposal-raw" class="sr-only"></pre>
+                    <div id="proposal-viewer" class="diff-viewer" tabindex="0" aria-label="Model proposal"></div>
+                  </details>
                 </div>
 
-                <div id="report-empty" class="b3-well empty-well">
-                  <p class="empty-title">No review selected</p>
-                  <p class="empty-copy">
-                    Structured findings and a copyable unified diff render here once a harness review completes.
-                  </p>
                 </div>
+                <div id="report-empty" class="b3-well empty-well">
+                  <svg class="illustration" viewBox="0 0 320 160" aria-hidden="true" fill="none" xmlns="http://www.w3.org/2000/svg"><rect x="23" y="16" width="274" height="128" fill="#7388aa" opacity=".12" rx="12"/><path d="M40 46H152M77 115H212" stroke="#97a7bd" stroke-width="7"/><path d="M40 68h14m13 0h145" stroke="#f17f75" stroke-width="7"/><path d="M40 91h14m-7-7v14m20-7h199" stroke="#18ac85" stroke-width="7"/></svg><p class="empty-title">Findings and fixes</p>
+                  <p class="empty-copy">Inspect flagged lines and copy the proposed patch here.</p>
+                  </div>
               </div>
             </div>
           </div>

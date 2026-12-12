@@ -1,6 +1,6 @@
-<p align="center">
-  <img src="./assets/hero-banner.png" alt="PR Autopilot on B3IQ" width="880" />
-</p>
+# PR Autopilot
+
+**Why did the catalog skip an item?** Choose **Watch a sample review** to see how a coding agent spots an off-by-one error. Inspect the command, jump to the line and compare the proposed fix. The sample uses simulated events and timings.
 
 <p align="center">
   <a href="https://b3iq.org/deploy?repo=https://github.com/b3-fun/b3-pr-autopilot">
@@ -20,80 +20,46 @@
 </p>
 
 <p align="center">
-  <a href="https://pr-autopilot.b3iq.app"><b>Live App</b></a> &middot;
-  <a href="#live-walkthrough">Demo</a> &middot;
-  <a href="#architecture">Architecture</a> &middot;
-  <a href="#b3iq-vs-diy-stack">B3IQ vs. DIY</a> &middot;
-  <a href="#quickstart">Quickstart</a> &middot;
-  <a href="https://b3iq.org/platform/templates">All Templates</a>
+  <img src="./assets/preview.png" alt="PR Autopilot showing a simulated OpenCode tool call and the pagination finding" width="1040" />
 </p>
 
-Runs headless `opencode`, `codex`, `pi`, or `claude-code` coding agents via B3IQ `/v1/agents` to review live GitHub pull requests and propose patches. Streams tool calls and diffs over SSE, saves shareable turn replays, and handles signed GitHub webhooks.
+## Review a change
 
-<p align="center">
-  <img src="./assets/preview.png" alt="PR Autopilot live on B3IQ" width="880" />
-</p>
+1. Enter a **public GitHub PR** and choose a coding agent. **Review** returns findings. **Fix** also asks for a patch. Select **Run** to start.
+2. Select a step to see its recorded input and output. **Replay steps** plays the saved highlights locally. **Show trace** opens the event list and any available spans. Publishing a shareable replay is a separate action under **Export**.
+3. Select a finding to highlight the matching line in the saved diff. **Download diff** saves the input, while **Inspect patch** shows the proposed change. Check the patch against the PR head and run the tests yourself. Commands listed in the report are model claims.
 
-## Live Walkthrough
+**Paste diff** sends the pasted change to direct inference in live mode. It skips saved history and replay. Remove secrets first and export JSON before leaving the page.
 
-<p align="center">
-  <img src="./assets/demo.gif" alt="PR Autopilot animated walkthrough on pr-autopilot.b3iq.app" width="880" />
-</p>
+## Run locally
 
-<p align="center"><em>Reviewing a live GitHub pull request with a managed coding harness on pr-autopilot.b3iq.app.</em></p>
-
-## Architecture
-
-<p align="center">
-  <img src="./assets/architecture.png" alt="PR Autopilot B3IQ architecture" width="880" />
-</p>
-
-<p align="center"><em>Managed coding harnesses, zero-token PR browsing, co-located inference, and SQLite replay history in one b3iq.yaml.</em></p>
-
-## B3IQ vs. DIY Stack
-
-<p align="center">
-  <img src="./assets/stack-comparison.png" alt="B3IQ vs. DIY Stack — PR Autopilot" width="880" />
-</p>
-
-<p align="center"><em>Right-sized 512 MiB B3IQ service with Qwen 3.5 9B FP8 token parity (Dec 2026 list prices; solo hobby free tiers differ). Methodology and raw JSON in <a href="https://github.com/b3-fun/b3-platform-benchmarks">b3-fun/b3-platform-benchmarks</a>.</em></p>
-
-<details>
-<summary><strong>View full 3-tier cost breakdown (Solo / Team / Scale)</strong></summary>
-
-<br/>
-
-| Stack | Vendors | External Keys | Solo (100/mo) | Team (1,000/mo · 4 devs) | Scale (10,000/mo · 5 devs) |
-| :--- | :---: | :---: | ---: | ---: | ---: |
-| **B3IQ Platform** (`512 MiB` · `b3iq.yaml`) | **1** | **0** | `$6.04` | **`$10.34`** | `$53.31` |
-| **Vercel + Turso + Browserless + OpenRouter** | 4 | 3 | `$0.24` | `$136.45` | `$178.50` |
-| **Railway + E2B + Browserless + OpenRouter** | 4 | 3 | `$5.25` | `$198.00` | `$225.05` |
-
-</details>
-
-## Quickstart
+From the repository root with Node.js 24 or newer, run
 
 ```bash
-# Deploy directly from GitHub on B3IQ (zero secrets required)
-npx b3iq deploy https://github.com/b3-fun/b3-pr-autopilot
-
-# Local tests & offline demo
-npm install && npm test
-DEMO_MODE=1 npm start   # http://localhost:8000
+npm ci
+npm test
+npm run typecheck
+HOST=127.0.0.1 DATA_DIR=./data/demo npm run demo
 ```
 
-<details>
-<summary><strong>Harnesses, webhooks, API & CI evals</strong></summary>
+Open [localhost:8000](http://127.0.0.1:8000). Demo mode uses the sample PR. Pasted diffs get an input preview without model findings.
 
-<br/>
+## Run live
 
-- **Harnesses:** `opencode` (default, zero-key), `codex`, `pi`, and `claude-code` provisioned via `/v1/agents` with built-in B3IQ MCP tools.
-- **Endpoints:** `GET /healthz`, `GET /api/harnesses`, `POST /api/reviews`, `GET /api/reviews/:id/stream` (SSE), `POST /api/webhooks/github`, `POST /api/eval`.
-- **Storage:** `1 GiB` `/data` SQLite archive for review verdicts, webhook deliveries, and shareable replay links.
-- **CI evals:** `b3iq.yaml` runs `evals/cases.jsonl` verifying structured PR review output and severity tags.
+Deploy [b3iq.yaml](./b3iq.yaml) with access to B3IQ inference and agent read, write and run permissions. Running a public PR review can provision or update the selected managed agent. If managed harnesses are disabled, the review can fall back to direct inference. The console labels that path. Live activity consumes credits.
 
-</details>
+- **Agent** — `DEFAULT_HARNESS` accepts `opencode`, `codex`, `pi` or `claude-code`. Availability depends on the deployment. `DEFAULT_MODEL` defaults to `b3os/default`.
+- **History** — The server keeps reviews, source snapshots and traces in SQLite on `/data`. A 30-day HttpOnly cookie scopes access to this browser. Losing the cookie removes access but leaves records on disk. Rows created before browser scoping remain hidden.
+- **GitHub** — `GITHUB_TOKEN` is optional for public PRs. Set `GITHUB_WEBHOOK_SECRET` to enable signed deliveries to `POST /api/webhooks/github`. The default service port is public. Restrict access before exposing paid actions.
+
+For a local live run, unset `DEMO_MODE`, configure `B3IQ_API_URL` and supply `B3IQ_API_KEY` as a secret if your gateway requires it. Use `HOST=127.0.0.1 DATA_DIR=./data/live npm start` to keep live history separate.
+
+## Verify the input
+
+Compare `shasum -a 256 input-*.diff` with **SHA-256**. The digest covers the exact saved input, capped at 140,000 bytes. Check omitted changes separately when the app flags a partial diff. GitHub may also omit binary or oversized files. A highlighted row indicates a unique path and line match within a hunk. Ambiguous and deleted lines remain unlinked.
+
+API clients can start a sample with `POST /api/reviews` and `{"sample":true}`. Keep the returned cookie for `GET /api/reviews/:id` and `GET /api/reviews/:id/stream`. Use `POST /api/review-diff` for a transient pasted change.
 
 ---
 
-Apache-2.0 · Built on [B3IQ](https://b3iq.org) · [Browse all templates](https://b3iq.org/platform/templates)
+[Apache 2.0](./LICENSE) · [B3IQ](https://b3iq.org) · [Browse templates](https://b3iq.org/platform/templates)

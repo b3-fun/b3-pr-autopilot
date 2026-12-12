@@ -24,7 +24,7 @@ function normalizeVerdict(raw: unknown, findings: ReviewFinding[]): ReviewVerdic
   if (v === "comment") return "comment";
   if (findings.some((f) => f.severity === "critical")) return "request_changes";
   if (findings.length > 0) return "comment";
-  return "approve";
+  return "comment";
 }
 
 function extractFencedJsonBlocks(text: string): string[] {
@@ -88,8 +88,8 @@ function coerceFindings(raw: unknown): ReviewFinding[] {
     const title = String(rec.title ?? rec.message ?? "").trim();
     const explanation = String(rec.explanation ?? rec.details ?? rec.description ?? "").trim();
     if (!title && !explanation) continue;
-    const lineNum = rec.line !== undefined && rec.line !== null && Number.isFinite(Number(rec.line))
-      ? Math.max(1, Math.trunc(Number(rec.line)))
+    const lineNum = Number.isSafeInteger(Number(rec.line)) && Number(rec.line) > 0 && typeof rec.line !== "boolean"
+      ? Number(rec.line)
       : null;
     out.push({
       severity: normalizeSeverity(rec.severity),
@@ -141,7 +141,8 @@ export function parseReviewOutput(rawText: string): ParsedReviewOutput {
           : typeof parsed.patch_diff === "string"
             ? parsed.patch_diff
             : "";
-        const patchDiff = patchRaw.trim() || extractUnifiedDiffBlock(trimmed);
+        const patchDiff = patchRaw.trim() || (parsed.patch == null && parsed.patch_diff == null
+          ? extractUnifiedDiffBlock(trimmed) : "");
         const testsRun = Array.isArray(parsed.tests_run)
           ? parsed.tests_run.map((t) => String(t).trim()).filter(Boolean)
           : [];
@@ -180,7 +181,14 @@ export function formatReviewMarkdown(review: ReviewRecord): string {
   const lines: string[] = [];
   lines.push(`# PR Autopilot Review: ${review.repo_slug}#${review.pr_number}`);
   lines.push("");
-  lines.push(`- **PR**: [${review.pr_title || `#${review.pr_number}`}](${review.pr_url})`);
+  const source = review.input;
+  if (source?.source === "sample") lines.push("Offline example. No GitHub request or test execution.");
+  else lines.push(`- **PR**: [${review.pr_title || `#${review.pr_number}`}](${review.pr_url})`);
+  if (review.pr_head_sha) lines.push(`- GitHub head · \`${review.pr_head_sha}\``);
+  if (source) {
+    lines.push(`- ${source.truncated ? "Partial input" : "Input"} · ${source.bytes} of ${source.total_bytes} bytes (${source.source})`);
+    lines.push(`- SHA-256 · \`${source.sha256}\``);
+  } else lines.push("- Input unavailable. Locations unverified.");
   lines.push(`- **Harness**: \`${review.harness_kind}\` (\`${review.agent_name}\`, instance \`${review.instance_key}\`)`);
   lines.push(`- **Model**: \`${review.model}\``);
   lines.push(`- **Mode**: \`${review.mode}\``);
@@ -196,12 +204,13 @@ export function formatReviewMarkdown(review: ReviewRecord): string {
   lines.push(`## Findings (${review.findings.length})`);
   lines.push("");
   if (review.findings.length === 0) {
-    lines.push("No issues found.");
+    lines.push("No findings reported.");
   } else {
     for (const f of review.findings) {
       const loc = f.line ? `${f.file}:${f.line}` : f.file;
       lines.push(`### [${f.severity.toUpperCase()}] ${f.title}`);
-      lines.push(`\`${loc}\``);
+      const location = f.input_row ? `Input row ${f.input_row}` : "Location unverified";
+      lines.push(`\`${loc}\` · ${location}`);
       lines.push("");
       lines.push(f.explanation);
       if (f.suggestion) {
@@ -222,7 +231,7 @@ export function formatReviewMarkdown(review: ReviewRecord): string {
   }
 
   if (review.tests_run.length > 0) {
-    lines.push("## Checks & Tests Run");
+    lines.push("## Model-reported checks (unverified)");
     lines.push("");
     for (const cmd of review.tests_run) {
       lines.push(`- \`${cmd}\``);

@@ -1,3 +1,4 @@
+import { captureInput } from "./evidence.ts";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { PrContext, PrFileSummary } from "./types.ts";
 
@@ -28,6 +29,15 @@ export class GitHubError extends Error {
     this.status = status;
     this.code = code;
     this.hint = hint;
+  }
+}
+
+// Reject common credential formats instead of persisting a redacted diff
+// whose bytes could no longer be checked against the submitted source.
+export function requireShareable(...inputs: string[]): void {
+  const credential = /(?:-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:github_pat_|gh[pousr]_|sk-|xox[baprs]-)[\w-]{16,}|\b(?:api[_-]?key|access[_-]?token|password|secret)\s*[:=]\s*["'][^"'\s]{8,}["']|\bBearer\s+[\w.\-]{16,})/i;
+  if (inputs.some(value => credential.test(value))) {
+    throw new GitHubError("Possible credential detected. Remove credentials before reviewing.", 400, "sensitive_input");
   }
 }
 
@@ -83,6 +93,7 @@ export function parsePrUrl(rawUrl: string): ParsedPrUrl {
     throw new GitHubError("Pull request number must be a positive integer.", 400, "invalid_pr_url");
   }
 
+  requireShareable(owner, repo);
   const slug = `${owner}/${repo}`;
   return {
     owner,
@@ -158,7 +169,7 @@ export async function fetchPullRequest(
         "pr_not_found",
         options.githubToken
           ? "Check that the repository, PR number, and token permissions are valid."
-          : "If this is a private repository, configure GITHUB_TOKEN or a Vault secret.",
+          : "Use a public GitHub pull request.",
       );
     }
     if (metaRes.status === 429 || (metaRes.status === 403 && bodyText.toLowerCase().includes("rate limit"))) {
@@ -177,7 +188,7 @@ export async function fetchPullRequest(
       `GitHub API returned HTTP ${metaRes.status} for ${pr.slug}#${pr.number}.`,
       metaRes.status,
       "github_upstream_error",
-      bodyText.slice(0, 240) || undefined,
+      "Check the public repository and PR number.",
     );
   }
 
@@ -187,11 +198,17 @@ export async function fetchPullRequest(
     state?: string;
     user?: { login?: string };
     head?: { sha?: string; ref?: string };
-    base?: { ref?: string };
+    base?: { ref?: string; repo?: { private?: boolean; visibility?: string } };
     additions?: number;
     deletions?: number;
     changed_files?: number;
   };
+
+  const repo = meta.base?.repo;
+  if (repo?.private || (repo?.visibility && repo.visibility !== "public") ||
+      (options.githubToken && repo?.private !== false)) {
+    throw new GitHubError("Only public GitHub pull requests can be saved.", 403, "private_repository");
+  }
 
   let rawDiff = "";
   let patchFallbackCtx: PrContext | null = null;
@@ -220,14 +237,9 @@ export async function fetchPullRequest(
     );
   }
 
-  const maxBytes = options.maxDiffBytes ?? 140_000;
-  let diffTruncated = false;
-  if (Buffer.byteLength(rawDiff, "utf8") > maxBytes) {
-    rawDiff =
-      rawDiff.slice(0, maxBytes) +
-      "\n\n... [diff truncated by PR Autopilot at 140 KB; inspect the remaining files directly in the sandbox] ...\n";
-    diffTruncated = true;
-  }
+  const input = patchFallbackCtx?.input ?? captureInput(rawDiff, "github", options.maxDiffBytes);
+  if (!input.diff.trim()) throw new GitHubError("GitHub returned an empty diff.", 422, "empty_diff");
+  requireShareable(input.diff, meta.title ?? "", meta.body ?? "", meta.head?.ref ?? "", meta.base?.ref ?? "", meta.user?.login ?? "");
 
   let files: PrFileSummary[] = [];
   if (filesRes && filesRes.ok) {
@@ -249,6 +261,7 @@ export async function fetchPullRequest(
     }
   }
 
+  requireShareable(...files.map(file => file.filename));
   return {
     owner: pr.owner,
     repo: pr.repo,
@@ -266,8 +279,9 @@ export async function fetchPullRequest(
     deletions: Number(meta.deletions ?? 0),
     changed_files: Number(meta.changed_files ?? files.length),
     files,
-    diff: rawDiff,
-    diff_truncated: diffTruncated,
+    input,
+    diff: input.diff,
+    diff_truncated: input.truncated,
   };
 }
 
@@ -290,11 +304,11 @@ async function fetchPullRequestFromPatch(
   const patchText = await res.text();
   if (!patchText.includes("diff --git ")) return null;
 
-  const headShaMatch = patchText.match(/^From ([0-9a-f]{40})\b/m);
+  const headShaMatch = [...patchText.matchAll(/^From ([0-9a-f]{40})\b/gm)].at(-1);
   const authorMatch = patchText.match(/^From:\s*([^<\n]+)/m);
   const subjectMatch = patchText.match(/^Subject:\s*(?:\[PATCH[^\]]*\]\s*)?(.+)/m);
   const diffStart = patchText.indexOf("diff --git ");
-  let rawDiff = diffStart >= 0 ? patchText.slice(diffStart) : patchText;
+  const rawDiff = diffStart >= 0 ? patchText.slice(diffStart) : patchText;
 
   const filesMap = new Map<string, PrFileSummary>();
   let currentFile: PrFileSummary | null = null;
@@ -328,16 +342,11 @@ async function fetchPullRequestFromPatch(
     }
   }
 
-  const maxBytes = options.maxDiffBytes ?? 140_000;
-  let diffTruncated = false;
-  if (Buffer.byteLength(rawDiff, "utf8") > maxBytes) {
-    rawDiff =
-      rawDiff.slice(0, maxBytes) +
-      "\n\n... [diff truncated by PR Autopilot at 140 KB; inspect the remaining files directly in the sandbox] ...\n";
-    diffTruncated = true;
-  }
+  const input = captureInput(rawDiff, "patch", options.maxDiffBytes);
+  requireShareable(input.diff, subjectMatch?.[1] ?? "", authorMatch?.[1] ?? "");
 
   const files = [...filesMap.values()];
+  requireShareable(...files.map(file => file.filename));
   return {
     owner: pr.owner,
     repo: pr.repo,
@@ -355,8 +364,9 @@ async function fetchPullRequestFromPatch(
     deletions: totalDeletions,
     changed_files: files.length,
     files,
-    diff: rawDiff,
-    diff_truncated: diffTruncated,
+    input,
+    diff: input.diff,
+    diff_truncated: input.truncated,
   };
 }
 
@@ -411,6 +421,7 @@ export function extractWebhookPr(
   }
   const pr = obj.pull_request as Record<string, unknown> | undefined;
   const repo = obj.repository as Record<string, unknown> | undefined;
+  if (repo?.private === true || repo?.visibility === "internal") return { trigger: null, ignoredReason: "private_repository" };
   const htmlUrl = typeof pr?.html_url === "string" ? pr.html_url : "";
   const fullName = typeof repo?.full_name === "string" ? repo.full_name : "";
   const prNumber = Number(pr?.number ?? obj.number ?? 0);
