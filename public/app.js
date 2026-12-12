@@ -571,6 +571,7 @@ function proposalFor(review) {
 
 function finishReview(run, review) {
   if (!run) return;
+  if (review.usage?.cost_usd > 0) run.snapshot?.({costUsd: review.usage.cost_usd});
   if (review.status === "canceled") return run.end("Review canceled", {tone:"warning"});
   if (review.status !== "completed") return run.end("Review failed", {tone:"error"});
   if (review.preview) return run.end("Diff preview ready", {tone:"success"});
