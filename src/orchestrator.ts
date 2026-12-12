@@ -10,7 +10,7 @@ import {
 import { normalizeHarnessKind, type AppConfig } from "./config.ts";
 import type { ReviewStore } from "./db.ts";
 import { fetchPullRequest, GitHubError, parsePrUrl, requireShareable } from "./github.ts";
-import { captureInput, groundReview } from "./evidence.ts";
+import { captureInput, groundReview, proposedPatch } from "./evidence.ts";
 import { parseReviewOutput } from "./parser.ts";
 import type {
   HarnessCatalogEntry,
@@ -462,7 +462,7 @@ export class ReviewOrchestrator {
       [{ role: "system", content: REVIEWER_INSTRUCTIONS }, { role: "user", content: instructions }],
       { model: this.config.defaultModel, temperature: 0.1, max_tokens: 4096, signal },
     );
-    return { ...base, model: completion.model, ...groundReview(input, parseReviewOutput(completion.content)) };
+    return { ...base, model: completion.model, ...groundReview(input, parseReviewOutput(completion.content), mode) };
   }
 
   async runEvalCase(input: EvalCaseInput, signal?: AbortSignal): Promise<Record<string, unknown>> {
@@ -509,7 +509,7 @@ export class ReviewOrchestrator {
       verdict: parsed.verdict,
       summary: parsed.summary,
       findings: parsed.findings,
-      patch_diff: parsed.patch_diff,
+      patch_diff: proposedPatch(mode, diff, parsed.patch_diff),
       model: completion.model,
       usage: completion.usage,
     };
@@ -671,7 +671,7 @@ export class ReviewOrchestrator {
         return;
       }
 
-      const parsed = groundReview(prCtx.input, parseReviewOutput(streamResult.result_text));
+      const parsed = groundReview(prCtx.input, parseReviewOutput(streamResult.result_text), current.mode);
       const completed = this.store.updateReview(reviewId, {
         status: streamResult.status === "canceled" ? "canceled" : "completed",
         verdict: parsed.verdict,
@@ -779,7 +779,7 @@ export class ReviewOrchestrator {
       summary: `Direct inference completed in ${(wallMs / 1000).toFixed(1)}s`,
     });
 
-    const parsed = groundReview(prCtx.input, parseReviewOutput(completion.content));
+    const parsed = groundReview(prCtx.input, parseReviewOutput(completion.content), current.mode);
     const completed = this.store.updateReview(reviewId, {
       status: "completed",
       model: completion.model,
@@ -1057,7 +1057,7 @@ export class ReviewOrchestrator {
       ],
     };
 
-    const parsed = groundReview(input, parseReviewOutput(rawOutput));
+    const parsed = groundReview(input, parseReviewOutput(rawOutput), review.mode);
     const completed = this.store.updateReview(review.id, {
       status: "completed",
       verdict: parsed.verdict,
@@ -1100,8 +1100,8 @@ function buildTurnPayload(
 ): { text: string; context: Array<{ text: string; source: string }> } {
   const modeGuidance =
     mode === "fix"
-      ? "Mode: FIX — In addition to reviewing every defect, write a minimal, cleanly applying unified diff patch (`diff --git ...`) in the `patch` JSON field that resolves all critical and warning issues. Keep any repository inspection to at most 2 quick commands."
-      : "Mode: REVIEW — Review directly from the unified diff provided in `<b3os-context>`. Do NOT clone the repository, call webfetch, or install dependencies; emit your structured findings and final ```json block immediately.";
+      ? "Mode: FIX — In addition to reviewing every defect, write a minimal, cleanly applying unified diff patch (`diff --git ...`) in the `patch` JSON field against the PR head that resolves critical and warning issues. Never repeat the input diff. Leave `patch` empty if no fix is needed. Keep any repository inspection to at most 2 quick commands."
+      : "Mode: REVIEW — Leave `patch` empty. Review directly from the unified diff provided in `<b3os-context>`. Do NOT clone the repository, call webfetch, or install dependencies; emit your structured findings and final ```json block immediately.";
 
   const text = [
     `Review GitHub pull request ${pr.slug}#${pr.number}: "${pr.title}".`,

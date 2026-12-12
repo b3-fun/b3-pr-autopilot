@@ -1,3 +1,4 @@
+import { proposedPatch } from "./evidence.ts";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -330,6 +331,8 @@ export class ReviewStore {
     // Only detail responses include the snapshot, never the history index.
     const snapshot = this.db.prepare("SELECT input_json FROM review_inputs WHERE review_id = ?").get(id);
     if (snapshot) review.input = safeJsonParse<ReviewInput | undefined>(snapshot.input_json, undefined);
+    // Recheck proposals saved before mode and echo validation was introduced.
+    review.patch_diff = proposedPatch(review.mode, review.input?.diff, String(row.patch_diff ?? ""));
     if (includeEvents) {
       review.events = this.getEvents(id);
     }
@@ -409,7 +412,7 @@ export class ReviewStore {
       verdict: (row.verdict ? String(row.verdict) : null) as ReviewVerdict | null,
       summary: String(row.summary ?? ""),
       findings: safeJsonParse<ReviewFinding[]>(row.findings_json, []),
-      patch_diff: String(row.patch_diff ?? ""),
+      patch_diff: "", // Only detail responses have the input needed to validate a proposal.
       raw_output: String(row.raw_output ?? ""),
       tests_run: safeJsonParse<string[]>(row.tests_run_json, []),
       session_id: row.session_id ? String(row.session_id) : null,

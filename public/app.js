@@ -565,13 +565,17 @@ function logReviewEvent(run, event, previous) {
   run.log(source, failed ? "Tool reported an error" : message, { detail, tone: failed ? "warning" : tone });
 }
 
+function proposalFor(review) {
+  return review.mode === "fix" && review.status === "completed" ? review.patch_diff?.trim() || "" : "";
+}
+
 function finishReview(run, review) {
   if (!run) return;
   if (review.status === "canceled") return run.end("Review canceled", {tone:"warning"});
   if (review.status !== "completed") return run.end("Review failed", {tone:"error"});
   if (review.preview) return run.end("Diff preview ready", {tone:"success"});
   const count = review.findings?.length || 0;
-  run.log("Review", `${count} ${count === 1 ? "finding" : "findings"}${review.patch_diff?.trim() ? " · Patch proposed" : ""}`);
+  run.log("Review", `${count} ${count === 1 ? "finding" : "findings"}${proposalFor(review) ? " · Patch proposed" : ""}`);
   if (review.input?.truncated) run.end("Review ready · Partial diff", {tone:"warning"});
   else run.end("Review ready", {tone:"success"});
 }
@@ -1309,7 +1313,8 @@ function renderEvidence(r) {
 function renderReportContent(r) {
   els.reportEmpty.hidden = true;
   renderEvidence(r);
-  document.getElementById("open-proposal").hidden = r.status !== "completed" || !r.patch_diff?.trim();
+  const patch = proposalFor(r);
+  document.getElementById("open-proposal").hidden = !patch;
 
   if (r.status === "failed" || r.status === "canceled") {
     document.getElementById("proposal").hidden = true;
@@ -1358,10 +1363,10 @@ function renderReportContent(r) {
   els.severityTabs.hidden = findings.length === 0;
 
   const proposal = document.getElementById("proposal");
-  proposal.hidden = !r.patch_diff?.trim();
+  proposal.hidden = !patch;
   proposal.open = false;
-  document.getElementById("proposal-raw").textContent = r.patch_diff || "";
-  renderDiffViewer(r.patch_diff || "", document.getElementById("proposal-viewer"));
+  document.getElementById("proposal-raw").textContent = patch;
+  renderDiffViewer(patch, document.getElementById("proposal-viewer"));
   els.patchHeading.textContent = r.input ? "Input diff" : "Finding details";
   els.patchRawCode.textContent = r.input?.diff || "";
   renderDiffViewer(els.patchRawCode.textContent, els.patchViewer);

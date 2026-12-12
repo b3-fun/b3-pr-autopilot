@@ -12,7 +12,7 @@ import { ReviewStore } from "../src/db.ts";
 import { captureInput, groundReview, linkFindings } from "../src/evidence.ts";
 import { parsePrUrl, verifyGitHubSignature, extractWebhookPr } from "../src/github.ts";
 import { ReviewOrchestrator } from "../src/orchestrator.ts";
-import { extractTrailingJsonObject, parseReviewOutput } from "../src/parser.ts";
+import { extractTrailingJsonObject, formatReviewMarkdown, parseReviewOutput } from "../src/parser.ts";
 import type { ReviewRecord } from "../src/types.ts";
 
 interface MockServerHandle {
@@ -59,6 +59,28 @@ describe("PR Autopilot unit helpers", () => {
     const result = groundReview(input, { verdict: "approve", summary: "", findings: [], tests_run: [], patch_diff: input.diff });
     assert.equal(result.verdict, "comment");
     assert.equal(result.patch_diff, "");
+  });
+
+  it("exposes only meaningful Fix patches, even when the model echoes a reformatted input", () => {
+    const heading = "--- a/cart.ts\n+++ b/cart.ts\n@@ -3 +3 @@";
+    const input = captureInput("diff --git a/cart.ts b/cart.ts\nindex a12..b34 100644\n" +
+      heading + "\n-  return price;\n+  return price + tax;\n", "github");
+    const parse = (patch: string) => parseReviewOutput(JSON.stringify({ verdict: "approve", findings: [], patch }));
+    const fix = heading + "\n-  return price + tax;\n+  return price + (tax ?? 0);";
+    assert.equal(groundReview(input, parse(fix), "review").patch_diff, "");
+    assert.equal(groundReview(input, parse(input.diff), "review").patch_diff, "");
+    assert.equal(groundReview(input, parse(fix), "fix").patch_diff, fix);
+    for (const invalid of [
+      input.diff,
+      "```diff\n" + heading.replace("-3 +3", "-4 +4") + "\r\n-return price;\r\n+return price+tax;\r\n```",
+      heading + "\n+return price + tax;",
+      heading + "\n-  return value;\n+return   value;  ",
+      heading + "\n unchanged context",
+      "--- a/cart.ts\n+++ b/cart.ts\n+missing hunk",
+      "No patch needed.",
+    ]) {
+      assert.equal(groundReview(input, parse(invalid), "fix").patch_diff, "", invalid);
+    }
   });
 
   it("matches only unique new-side hunk rows with a real path and a positive integer line", () => {
@@ -803,6 +825,8 @@ describe("PR Autopilot HTTP API & B3IQ Harness Integration", () => {
     assert.equal(mdRes.status, 200);
     const mdText = await mdRes.text();
     assert.match(mdText, /SQL injection in findUsers/);
+    assert.match(mdText, /## Proposed Patch/);
+    assert.doesNotMatch(formatReviewMarkdown({ ...review, mode: "review" }), /## Proposed Patch/);
     assert.ok(mdText.includes(review.input.sha256));
     assert.match(mdText, /unverified/);
     assert.match(mdText, /Input row 6/);
@@ -815,6 +839,10 @@ describe("PR Autopilot HTTP API & B3IQ Harness Integration", () => {
       assert.ok(persisted);
       assert.equal(persisted.replay_url, replayJson.replay.url);
       assert.deepEqual(persisted.input, review.input);
+      // A legacy row may contain the model's echoed input instead of a proposal.
+      reopened.updateReview(reviewId, { patch_diff: review.input.diff });
+      assert.equal(reopened.getReview(reviewId)?.patch_diff, "");
+      assert.equal(reopened.listReviews().find(r => r.id === reviewId)?.patch_diff, "");
       assert.ok((persisted.events?.length ?? 0) >= 5);
     } finally {
       reopened.close();
@@ -866,6 +894,9 @@ describe("PR Autopilot HTTP API & B3IQ Harness Integration", () => {
     assert.ok(finished);
     assert.equal(finished.status, "completed");
     assert.equal(finished.source, "webhook");
+    assert.equal(finished.mode, "review");
+    assert.equal(finished.patch_diff, "");
+    assert.doesNotMatch(formatReviewMarkdown(finished), /## Proposed Patch/);
 
     // Ping event ignored cleanly
     const pingBody = JSON.stringify({ zen: "Keep it simple." });

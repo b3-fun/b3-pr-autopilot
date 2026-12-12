@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { ParsedReviewOutput, ReviewFinding, ReviewInput } from "./types.ts";
+import type { ParsedReviewOutput, ReviewFinding, ReviewInput, ReviewMode } from "./types.ts";
 
 export const MAX_DIFF_BYTES = 140_000;
 
@@ -60,11 +60,42 @@ export function linkFindings(input: ReviewInput, findings: ReviewFinding[]): Rev
   });
 }
 
-export function groundReview(input: ReviewInput, parsed: ParsedReviewOutput): ParsedReviewOutput {
+// Compare signed edits, ignoring Git metadata, context, hunk offsets and whitespace.
+// Models sometimes return only a subset of the reviewed diff with fresh headers.
+export function proposedPatch(mode: ReviewMode, input: string | undefined, candidate: string): string {
+  if (mode !== "fix" || !input?.trim() || !candidate.trim()) return "";
+  const patch = candidate.trim().replace(/\r\n/g, "\n").replace(/^```(?:diff|patch)?[ \t]*\n([\s\S]*)\n```$/i, "$1");
+  const normalize = (line: string) => line.replace(/\s+/g, "");
+  const original = new Set(input.split("\n").filter(row => /^[+-]/.test(row)).map(normalize));
+  const rows = patch.split("\n");
+  const added: string[] = [], removed: string[] = [];
+  let file = false, hunk = false, novel = false;
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    if (row.startsWith("diff --git ")) {
+      file = hunk = false;
+    } else if (/^--- \S/.test(row) && /^\+\+\+ \S/.test(rows[i + 1] ?? "")) {
+      file = true;
+      hunk = false;
+      i++;
+    } else if (row.startsWith("@@")) {
+      hunk = file && /^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/.test(row);
+      if (!hunk) return "";
+    } else if (hunk && /^[+-]/.test(row)) {
+      const edit = normalize(row);
+      if (edit.length === 1) continue;
+      if (!original.has(edit)) novel = true;
+      (row[0] === "+" ? added : removed).push(edit.slice(1));
+    }
+  }
+  return novel && added.join("\n") !== removed.join("\n") ? patch : "";
+}
+
+export function groundReview(input: ReviewInput, parsed: ParsedReviewOutput, mode: ReviewMode = "review"): ParsedReviewOutput {
   return {
     ...parsed,
     findings: linkFindings(input, parsed.findings),
     verdict: input.truncated && parsed.verdict === "approve" ? "comment" : parsed.verdict,
-    patch_diff: parsed.patch_diff.trim() === input.diff.trim() ? "" : parsed.patch_diff,
+    patch_diff: proposedPatch(mode, input.diff, parsed.patch_diff),
   };
 }

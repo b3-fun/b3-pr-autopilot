@@ -1,3 +1,4 @@
+import { proposedPatch } from "./evidence.ts";
 import type {
   FindingSeverity,
   ParsedReviewOutput,
@@ -221,11 +222,12 @@ export function formatReviewMarkdown(review: ReviewRecord): string {
     }
   }
 
-  if (review.patch_diff.trim()) {
+  const proposal = proposedPatch(review.mode, review.input?.diff, review.patch_diff);
+  if (proposal) {
     lines.push("## Proposed Patch");
     lines.push("");
     lines.push("```diff");
-    lines.push(review.patch_diff.trim());
+    lines.push(proposal);
     lines.push("```");
     lines.push("");
   }
