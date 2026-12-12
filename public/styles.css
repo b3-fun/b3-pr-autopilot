@@ -359,47 +359,11 @@ a:hover {
   font-family: var(--b3-font-sans);
 }
 
-.harness-select {
+.action-bar .harness-select {
   flex: none;
-  height: var(--b3-ctrl-h);
-  padding: 0 28px 0 11px;
-  border: 0;
-  border-radius: var(--b3-ctrl-radius);
-  background-color: var(--app-raised-bg);
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='M4.25 6.25 8 10l3.75-3.75' stroke='%2371717a' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
-  background-repeat: no-repeat;
-  background-position: right 9px center;
-  background-size: 12px 12px;
-  box-shadow: 0 0 0 1px var(--app-sborder), var(--hp4-elevation-xs);
-  color: var(--app-ptext);
-  font-family: var(--b3-font-sans);
-  font-size: 13px;
-  font-weight: 500;
-  letter-spacing: -0.01em;
-  cursor: pointer;
-  appearance: none;
-  -webkit-appearance: none;
-  transition: background-color var(--hp4-duration-hover) ease, box-shadow var(--hp4-duration-hover) ease;
-}
-
-:root[data-theme="dark"] .harness-select {
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='M4.25 6.25 8 10l3.75-3.75' stroke='%23a2a6ae' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
-}
-
-:root[data-theme="dark"] .harness-select option {
-  background: #232428;
-  color: #eeeef0;
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .harness-select:hover {
-    background-color: var(--app-sbg);
-  }
-}
-
-.harness-select:focus-visible {
-  outline: 2px solid var(--hp4-accent);
-  outline-offset: 2px;
+  width: 142px;
+  max-width: 100%;
+  min-width: 0;
 }
 
 .focus-toggle-btn[data-active="true"] {
@@ -1326,7 +1290,6 @@ a:hover {
 .pane .empty-well { background:transparent; box-shadow:none; border:0 }
 .pane .empty-title { font-size:21px; letter-spacing:-.04em }
 .pane .empty-copy { font-size:14px; max-width:340px; margin:8px auto }
-#pr-url-input:focus { outline:2px solid #5988ff }
 
 /* Keep one reading surface from input through the completed review. */
 .main-stage { overflow-y: auto; padding-block: 18px; gap: 16px; }
@@ -1374,7 +1337,8 @@ a:hover {
   #ensure-harness-btn { width: 32px; padding-inline: 0; }
   .action-bar { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; }
   .input-url, #launch-btn { grid-column: 1 / -1; }
-  #pr-url-input { font-size: 16px; }
+  #pr-url-input, #focus-input, #history-filter { font-size: 16px; }
+  .action-bar .harness-select { width: 100%; }
   #pr-url-input, #launch-btn, #harness-select, #focus-toggle-btn { min-height: 44px; }
   .report-body { padding: 14px 10px; }
   #severity-tabs { max-width: 100%; flex-wrap: wrap; height: auto; }
@@ -1438,4 +1402,14 @@ a:hover {
   #agent-stages button { min-width:30%; font-size:12px }
   #agent-stages button:nth-child(3n)::before { display:none }
   .pane-timeline .pane-header { padding:8px }
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .source-btn[aria-pressed="false"]:hover { background-color: var(--app-hover); color: var(--app-ptext); }
+  #digest summary:hover, #proposal summary:hover { text-decoration: underline; }
+}
+:is(.history-item, .finding-head, .source-btn):active:not(:disabled),
+#agent-stages button:active:not(:disabled) { background-color: var(--app-nav-selected); }
+@media (max-width: 640px) {
+  #pasted-diff { font-size: 16px; }
 }

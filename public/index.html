@@ -21,6 +21,7 @@
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23306aff'/%3E%3Ctext x='16' y='21.5' text-anchor='middle' font-family='system-ui,sans-serif' font-size='14' font-weight='700' fill='%23ffffff'%3EPR%3C/text%3E%3C/svg%3E">
   <link rel="stylesheet" href="./b3iq-ui.css">
   <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="/b3iq-controls.css">
 </head>
 <body>
   <div class="app-shell">
@@ -71,7 +72,7 @@
           <span id="history-count" class="count-badge tabular-nums">0</span>
         </div>
         <div class="sidebar-search">
-          <input id="history-filter" class="b3-input b3-sunken" data-size="sm" type="search" placeholder="Filter repo or PR…" aria-label="Filter review history">
+          <b3-input id="history-filter" data-size="sm" type="search" placeholder="Filter repo or PR…" aria-label="Filter review history"></b3-input>
         </div>
         <div id="history-list" class="history-list" role="list">
           <div class="empty-hint">No reviews yet.</div>
@@ -99,30 +100,29 @@
             </div>
             <span id="source-hint">Saved to this browser’s review history.</span>
           </div>
-          <textarea id="pasted-diff" class="b3-input b3-sunken" hidden rows="6" autocomplete="off" spellcheck="false" aria-label="Unified diff" placeholder="Paste the output of git diff here"></textarea>
+          <b3-textarea id="pasted-diff" hidden rows="6" autocomplete="off" spellcheck="false" aria-label="Unified diff" placeholder="Paste the output of git diff here"></b3-textarea>
           <form id="review-form" class="action-bar" novalidate>
             <div class="input-group input-url">
               <label for="pr-url-input" class="sr-only">GitHub pull request URL</label>
-              <input
+              <b3-input
                 id="pr-url-input"
-                class="b3-input b3-sunken"
                 name="pr_url"
                 type="url"
                 required
                 autocomplete="off"
                 spellcheck="false"
                 placeholder="https://github.com/owner/repo/pull/123"
-              >
+              ></b3-input>
               <kbd class="shortcut-kbd" aria-hidden="true">/</kbd>
             </div>
 
             <label for="harness-select" class="sr-only">Coding harness</label>
-            <select id="harness-select" class="b3-select harness-select" name="harness_kind" aria-label="Coding harness">
-              <option value="opencode" selected>opencode</option>
-              <option value="codex">codex</option>
-              <option value="pi">pi</option>
-              <option value="claude-code">claude-code</option>
-            </select>
+            <b3-select id="harness-select" class="harness-select" name="harness_kind" aria-label="Coding harness">
+              <option value="opencode" selected>OpenCode</option>
+              <option value="codex">Codex</option>
+              <option value="pi">Pi</option>
+              <option value="claude-code">Claude Code</option>
+            </b3-select>
 
             <div class="b3-seg" data-size="lg" role="radiogroup" aria-label="Review mode">
               <button type="button" class="seg-btn active" data-mode="review" role="radio" aria-checked="true">Review</button>
@@ -154,16 +154,15 @@
 
           <div id="focus-row" class="focus-row" hidden>
             <label for="focus-input" class="sr-only">Optional review focus</label>
-            <input
+            <b3-input
               id="focus-input"
-              class="b3-input b3-sunken"
               data-size="sm"
               name="focus"
               type="text"
               form="review-form"
               autocomplete="off"
               placeholder="Optional focus: auth, SQL injection, race conditions…"
-            >
+            ></b3-input>
           </div>
 
           <div id="banner" class="banner" role="alert" hidden>
@@ -404,6 +403,7 @@
 
   <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="true"></div>
 
+  <script src="/b3iq-controls.js"></script>
   <script src="/b3iq-activity.js"></script>
   <script type="module" src="./app.js"></script>
 </body>

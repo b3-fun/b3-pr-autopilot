@@ -1,3 +1,5 @@
+B3UI.mount();
+
 const state = {
   harness: "opencode",
   mode: "review",
@@ -173,7 +175,7 @@ async function apiFetch(relPath, opts = {}) {
 
 function showBanner(kind, title, text) {
   els.banner.hidden = false;
-  els.banner.className = `banner${kind === "info" ? " banner-info" : kind === "ok" ? " banner-ok" : ""}`;
+  els.banner.className = B3UI.cn("banner", kind === "info" && "banner-info", kind === "ok" && "banner-ok");
   els.bannerTitle.textContent = title;
   els.bannerText.textContent = text;
 }
@@ -307,7 +309,7 @@ async function loadSystemInfo() {
     els.modeStatus.dataset.tone = mode === "demo" ? "warning" : "live";
     if (health.data.default_harness) {
       state.harness = health.data.default_harness;
-      syncHarnessSelect();
+      els.harnessSelect.value = state.harness;
     }
   } else {
     els.modeText.textContent = "Offline";
@@ -315,14 +317,6 @@ async function loadSystemInfo() {
   }
 
   await refreshHarnesses();
-}
-
-function syncHarnessSelect() {
-  if (!els.harnessSelect) return;
-  const hasOption = [...els.harnessSelect.options].some((o) => o.value === state.harness);
-  if (hasOption) {
-    els.harnessSelect.value = state.harness;
-  }
 }
 
 async function refreshHarnesses() {
@@ -353,18 +347,24 @@ async function refreshHarnesses() {
   }
 }
 
+function syncHarnessChoice() {
+  state.harness = els.harnessSelect.value;
+  const selected = state.harnesses.find(h => h.kind === state.harness);
+  els.harnessSelect.title = selected
+    ? `${selected.name} v${selected.default_version}${selected.agent_provisioned ? ` · rev ${selected.agent_revision}` : " · provisions on first run"}`
+    : agentLabel(state.harness);
+}
+
 function renderHarnessSelect() {
-  if (!els.harnessSelect) return;
-  els.harnessSelect.replaceChildren();
-  for (const h of state.harnesses) {
-    const opt = document.createElement("option");
-    opt.value = h.kind;
-    opt.textContent = agentLabel(h.kind);
-    opt.title = `${h.name} v${h.default_version}${h.agent_provisioned ? ` · rev ${h.agent_revision}` : " · provisions on first run"}`;
-    if (state.harness === h.kind) opt.selected = true;
-    els.harnessSelect.append(opt);
-  }
-  syncHarnessSelect();
+  const options = state.harnesses.map(({ kind, available }) => ({
+    value: String(kind),
+    label: agentLabel(kind),
+    disabled: !state.direct && available === false,
+  }));
+  const selected = options.find(o => !o.disabled && o.value === state.harness)
+    ?? options.find(o => !o.disabled) ?? options[0];
+  B3UI.setOptions(els.harnessSelect, options, selected.value);
+  syncHarnessChoice();
 }
 
 // History sidebar
@@ -437,7 +437,7 @@ function renderHistoryList() {
     const isActive = state.activeReview?.id === r.id;
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = `history-item${isActive ? " active" : ""}`;
+    btn.className = B3UI.cn("history-item", isActive && "active");
     btn.setAttribute("role", "listitem");
     if (isActive) btn.setAttribute("aria-current", "true");
 
@@ -450,7 +450,7 @@ function renderHistoryList() {
 
     const iconMeta = reviewIconMeta(r);
     const iconWrap = document.createElement("span");
-    iconWrap.className = `history-status-icon tone-${iconMeta.tone}`;
+    iconWrap.className = B3UI.cn("history-status-icon", `tone-${iconMeta.tone}`);
     iconWrap.title = reviewOutcomeLabel(r);
     iconWrap.appendChild(makeSvgIcon(iconMeta.icon, 12, iconMeta.spin ? "icon-spin" : ""));
 
@@ -1055,7 +1055,7 @@ function buildWaterfallRow(ev, { startMs, totalSpanMs, maxBarMs, compact = false
   const isErr = ev.type.includes("error") || ev.type.includes("failed");
 
   const typeSpan = document.createElement("span");
-  typeSpan.className = `wf-type${isModel ? " is-model" : isTool ? " is-tool" : isErr ? " is-error" : ""}`;
+  typeSpan.className = B3UI.cn("wf-type", isModel ? "is-model" : isTool ? "is-tool" : isErr && "is-error");
   typeSpan.textContent = ev.type;
 
   const summary = document.createElement("span");
@@ -1079,7 +1079,7 @@ function buildWaterfallRow(ev, { startMs, totalSpanMs, maxBarMs, compact = false
   if (durMs > 0 && !compact) {
     barCell.className = "wf-bar-cell";
     const bar = document.createElement("div");
-    bar.className = `wf-bar${isModel ? " is-model" : isErr ? " is-error" : ""}`;
+    bar.className = B3UI.cn("wf-bar", isModel ? "is-model" : isErr && "is-error");
 
     const tsMs = eventTimestampMs(ev);
     let leftPct = 0;
@@ -1098,7 +1098,7 @@ function buildWaterfallRow(ev, { startMs, totalSpanMs, maxBarMs, compact = false
   }
 
   const dur = document.createElement("span");
-  dur.className = `wf-dur tabular-nums${durMs >= 500 ? " is-prominent" : ""}`;
+  dur.className = B3UI.cn("wf-dur tabular-nums", durMs >= 500 && "is-prominent");
   dur.textContent = durMs > 0 ? formatDuration(durMs) : formatClock(ev.ts);
 
   row.append(main, barCell, dur);
@@ -1277,7 +1277,7 @@ function renderTraceWaterfall(r) {
     const offset = startMs > 0 ? Math.max(0, (Date.parse(span.started_at) || startMs) - startMs) : 0;
     const leftPct = Math.min(96, (offset / totalMs) * 100);
     const widthPct = Math.max(3, Math.min(100 - leftPct, ((span.duration_ms || 1) / totalMs) * 100));
-    bar.className = `span-bar ${span.status === "error" ? "kind-error" : span.kind === "tool" ? "kind-tool" : "kind-model"}`;
+    bar.className = B3UI.cn("span-bar", span.status === "error" ? "kind-error" : span.kind === "tool" ? "kind-tool" : "kind-model");
     bar.style.left = `${leftPct}%`;
     bar.style.width = `${widthPct}%`;
     track.append(bar);
@@ -1611,9 +1611,7 @@ function initInteractions() {
   els.historyFilter.addEventListener("input", renderHistoryList);
 
   // Harness select
-  els.harnessSelect.addEventListener("change", () => {
-    state.harness = els.harnessSelect.value || "opencode";
-  });
+  els.harnessSelect.addEventListener("change", syncHarnessChoice);
 
   // Optional focus row toggle
   const syncFocusToggleState = () => {
@@ -1870,11 +1868,13 @@ function initInteractions() {
 
   // Keyboard shortcuts (`/` or Cmd/Ctrl+K focuses PR input, Escape closes sidebar/menus)
   document.addEventListener("keydown", (ev) => {
+    if (ev.defaultPrevented || document.activeElement?.matches('[role="combobox"], [role="option"]')) return;
     const tag = document.activeElement?.tagName;
     if ((ev.key === "/" && tag !== "INPUT" && tag !== "TEXTAREA") || ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "k")) {
       ev.preventDefault();
-      els.prUrlInput.focus();
-      els.prUrlInput.select();
+      const target = state.paste ? document.getElementById("pasted-diff") : els.prUrlInput;
+      target.focus();
+      target.select();
     } else if (ev.key === "Escape") {
       els.sidebar.classList.remove("open");
       closeExportMenu();
