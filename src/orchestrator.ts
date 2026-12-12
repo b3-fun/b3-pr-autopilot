@@ -230,6 +230,10 @@ export class ReviewOrchestrator {
     }
 
     const catalogMap = new Map<string, B3IQHarnessKindResponse>(catalog.map((c) => [c.kind, c]));
+    // The public console may only list this deployment's configured reviewers.
+    const names = new Set(HARNESS_ORDER.map(k => agentNameForHarness(k,this.config.defaultHarness,this.config.defaultAgentName)));
+    agents = agents.filter(a => a.metadata?.app === "pr-autopilot" && names.has(a.name))
+      .map(({id,name,revision,instances,harness}) => ({id,name,revision,instances,harness:harness && {kind:harness.kind}}));
     const agentByName = new Map<string, B3IQAgentResponse>(agents.map((a) => [a.name, a]));
 
     const harnesses: HarnessCatalogEntry[] = HARNESS_ORDER.map((kind) => {

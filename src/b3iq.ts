@@ -42,6 +42,8 @@ export interface B3IQHarnessKindResponse {
 }
 
 export interface B3IQAgentResponse {
+  metadata?: { app?:string };
+  api?: { scopes?: string[]; spend_cap_usd?: number };
   id: string;
   name: string;
   revision: number;
@@ -280,6 +282,9 @@ export function buildAgentDefinition(opts: EnsureAgentOptions): Record<string, u
 
   return {
     name: opts.name,
+    // Always derive the cap under the current service grant. An implicit
+    // update can inherit a different writer's cap even for the same scopes.
+    api: { scopes: ["infer:run"] },
     harness: harnessBlock,
     egress: {
       mode: "allowlist",
@@ -453,7 +458,15 @@ export class B3IQClient {
       const created = await this.agentRequest<B3IQAgentResponse>("Create agent", "POST", "/v1/agents", definition, signal);
       return { agent: created, action: "created" };
     }
+    // A matching name alone does not establish ownership.
+    if (existing.metadata?.app !== "pr-autopilot" || existing.harness?.kind !== opts.harnessKind ||
+        existing.name !== opts.name || (existing.api?.scopes && !existing.api.scopes.includes("infer:run"))) {
+      throw new B3IQError("A different agent already has this name.",403,"forbidden");
+    }
     const { name: _omitName, ...patchBody } = definition;
+    if (existing.api?.spend_cap_usd != null) {
+      patchBody.api = { scopes:["infer:run"], spend_cap_usd:existing.api.spend_cap_usd };
+    }
     const updated = await this.agentRequest<B3IQAgentResponse>(
       "Update agent", "PATCH",
       `/v1/agents/${encodeURIComponent(opts.name)}`,

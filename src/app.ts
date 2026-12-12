@@ -142,18 +142,15 @@ export function createApp(
     try {
       const res = await orchestrator.ensureHarness(
         {
-          name: typeof body.name === "string" ? body.name : undefined,
           harness_kind: typeof body.harness_kind === "string"
             ? normalizeHarnessKind(body.harness_kind, config.defaultHarness)
             : undefined,
-          model: typeof body.model === "string" ? body.model : undefined,
           permissions: body.permissions === "plan" ? "plan" : "auto",
-          provider_connection: typeof body.provider_connection === "string" ? body.provider_connection : undefined,
-          provider: typeof body.provider === "string" ? body.provider : undefined,
         },
         c.req.raw.signal,
       );
-      return c.json(res, res.action === "created" ? 201 : 200);
+      const {id,name,revision,instances} = res.agent;
+      return c.json({...res, agent:{id,name,revision,instances}}, res.action === "created" ? 201 : 200);
     } catch (err) {
       const mapped = errorResponse(err);
       return c.json(mapped.body, mapped.status as 400 | 401 | 403 | 404 | 422 | 429 | 500 | 502 | 503);
@@ -207,7 +204,6 @@ export function createApp(
     const harnessKind = normalizeHarnessKind(body.harness_kind, config.defaultHarness);
     const mode: ReviewMode = body.mode === "fix" ? "fix" : "review";
     const focus = typeof body.focus === "string" ? body.focus : "";
-    const model = typeof body.model === "string" ? body.model : undefined;
 
     try {
       const owner = reviewOwner(c, true);
@@ -218,7 +214,7 @@ export function createApp(
         harness_kind: harnessKind,
         mode,
         focus: sample ? "" : focus,
-        model: sample ? undefined : model,
+        model: sample ? undefined : config.defaultModel,
         source: body.source === "api" ? "api" : "ui",
       });
       store.setOwner(review.id, owner);

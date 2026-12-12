@@ -46,7 +46,7 @@ Open [localhost:8000](http://127.0.0.1:8000). Demo mode uses the sample PR. Past
 
 ## Run live
 
-Deploy [b3iq.yaml](./b3iq.yaml) with access to B3IQ inference and agent read, write and run permissions. Running a public PR review can provision or update the selected managed agent. If managed harnesses are disabled, the review can fall back to direct inference. The console labels that path. Live activity consumes credits.
+Deploy [b3iq.yaml](./b3iq.yaml) with access to B3IQ inference and agent read, write and run permissions. Running a public PR review can provision or update the selected managed agent. The service requests only `infer:run` for the reviewer. Reviewer names, provider connections and models are configured by the deployer. The app leaves agents owned by other applications alone. If managed harnesses are disabled, the review can fall back to direct inference. The console labels that path. Live activity consumes credits.
 
 - **Agent** — `DEFAULT_HARNESS` accepts `opencode`, `codex`, `pi` or `claude-code`. Availability depends on the deployment. `DEFAULT_MODEL` defaults to `b3os/default`.
 - **History** — The server keeps reviews, source snapshots and traces in SQLite on `/data`. A 30-day HttpOnly cookie scopes access to this browser. Losing the cookie removes access but leaves records on disk. Rows created before browser scoping remain hidden.

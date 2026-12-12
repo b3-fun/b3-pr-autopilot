@@ -290,6 +290,8 @@ describe("PR Autopilot HTTP API & B3IQ Harness Integration", () => {
           revision: 1,
           instances: 0,
           harness: parsedBody?.harness,
+          metadata: parsedBody?.metadata,
+          api: parsedBody?.api,
           egress: parsedBody?.egress,
           created_at: new Date().toISOString(),
           updated_at: new Date().toISOString(),
@@ -681,6 +683,7 @@ describe("PR Autopilot HTTP API & B3IQ Harness Integration", () => {
     assert.equal(auth.profiles.default.model, "b3os/default");
     const mcp = harnessBody.mcp as { b3os: { toolsets: string[] } };
     assert.deepEqual(mcp.b3os.toolsets, ["infer"]);
+    assert.deepEqual((createReq.body as Record<string,unknown>).api, {scopes:["infer:run"]});
 
     const fav = await app.request("/favicon.ico");
     assert.equal(fav.status, 204);
@@ -705,6 +708,8 @@ describe("PR Autopilot HTTP API & B3IQ Harness Integration", () => {
     const secondJson = (await second.json()) as { action: string; agent: { revision: number } };
     assert.equal(secondJson.action, "updated");
     assert.equal(secondJson.agent.revision, 2);
+    const patch = recordedRequests.find(r => r.method === "PATCH");
+    assert.deepEqual((patch?.body as Record<string,unknown>).api, {scopes:["infer:run"]});
   });
 
   it("orchestrates end-to-end PR review, streams SSE events, persists SQLite, and publishes Turn Replay", async () => {
@@ -975,8 +980,12 @@ describe("PR Autopilot HTTP API & B3IQ Harness Integration", () => {
       res.setHeader("Connection", "close");
       res.setHeader("Content-Type", "application/problem+json");
       res.setHeader("x-request-id", "private-canary");
+      if (req.method === "GET" && scenario === "different_app") {
+        res.end(JSON.stringify({name:"pr-autopilot-reviewer", metadata:{app:"other"},harness:{kind:"opencode"}}));
+        return;
+      }
       if (req.method === "GET" && scenario === "existing") {
-        res.end(JSON.stringify({name:"reviewer", revision:1}));
+        res.end(JSON.stringify({name:"pr-autopilot-reviewer", revision:1, metadata:{app:"pr-autopilot"},harness:{kind:"opencode"}}));
         return;
       }
       if (req.method === "PATCH" || req.method === "POST") {
@@ -994,6 +1003,10 @@ describe("PR Autopilot HTTP API & B3IQ Harness Integration", () => {
     const orch = new ReviewOrchestrator(cfg, db, new B3IQClient(cfg));
     const api = createApp(cfg, db, orch);
     try {
+      scenario = "different_app";
+      const refused = await api.request("/api/harnesses/ensure", {method:"POST"});
+      assert.equal(refused.status,403);
+      assert.equal(calls.join(" "),"GET");
       for (const [lookup, methods, operation, expected] of [
         ["feature_not_enabled", "GET", "Look up agent", "feature_not_enabled"],
         ["route_not_found", "GET", "Look up agent", "route_not_found"],
