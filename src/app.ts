@@ -32,6 +32,7 @@ function errorResponse(err: unknown): { status: number; body: Record<string, unk
         error: err.message,
         code: err.code,
         upstream_status: err.status,
+        ...(err.harnessIssue ? { harness_issue: err.harnessIssue } : {}),
         ...(err.hint ? { hint: err.hint } : {}),
         ...(err.requestId ? { request_id: err.requestId } : {}),
       },

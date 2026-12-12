@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { AppConfig } from "./config.ts";
 import type {
   HarnessEventRecord,
+  HarnessIssue,
   HarnessKind,
   ReplayRecord,
   ReviewTiming,
@@ -14,14 +15,16 @@ export class B3IQError extends Error {
   readonly code: string;
   readonly hint?: string;
   readonly requestId?: string;
+  readonly harnessIssue?: HarnessIssue;
 
-  constructor(message: string, status: number, code: string, hint?: string, requestId?: string) {
+  constructor(message: string, status: number, code: string, hint?: string, requestId?: string, harnessIssue?: HarnessIssue) {
     super(message);
     this.name = "B3IQError";
     this.status = status;
     this.code = code;
     this.hint = hint;
     this.requestId = requestId;
+    this.harnessIssue = harnessIssue;
   }
 }
 
@@ -166,6 +169,36 @@ function formatErrorMessage(status: number, code: string, message: string): stri
     return `B3IQ compute node temporarily unavailable (${message}). Please retry shortly.`;
   }
   return message;
+}
+
+const harnessErrors = new Map([
+  ["feature_not_enabled", "Managed harnesses are unavailable for this organization."],
+  ["feature_disabled", "Managed harnesses are disabled."],
+  ["route_not_found", "The harness endpoint is unavailable."],
+  ["agent_not_found", "The requested agent was not found."],
+  ["agent_session_not_found", "The session was not found."],
+  ["harness_personal_agent", "Access to this personal agent is restricted."],
+  ["forbidden", "Access was denied."],
+  ["scope_escalation", "The agent requires permissions the service does not have."],
+]);
+
+// Only these fixed labels and codes can reach the activity feed. B3IQ uses
+// RFC 9457 problem documents and some gateways return a nested error object.
+function harnessError(status: number, rawBody: string, operation: HarnessIssue["operation"], requestId?: string): B3IQError {
+  if (status !== 403 && status !== 404) return extractErrorDetails(status, rawBody, requestId);
+  let issue: { code?: unknown; reason?: unknown } = {};
+  try {
+    const body = JSON.parse(rawBody);
+    issue = body?.error && typeof body.error === "object" ? body.error : body ?? {};
+  } catch { /* An empty or non-JSON denial is still a denial. */ }
+  const code = typeof issue.code === "string" && harnessErrors.has(issue.code) ? issue.code : `http_${status}`;
+  const reason = status === 403 && (issue.reason === "scope" || issue.reason === "scope_escalation")
+    ? issue.reason : undefined;
+  const explanation = reason === "scope" ? "The service lacks a required permission."
+    : harnessErrors.get(reason || code) ?? (status === 403 ? "Access was denied." : "The harness resource was unavailable.");
+  return new B3IQError(explanation, status, code, undefined, undefined, {
+    operation, status, code, ...(reason ? { reason } : {}), explanation,
+  });
 }
 
 function extractErrorDetails(status: number, rawBody: string, requestId?: string): B3IQError {
@@ -339,6 +372,7 @@ export class B3IQClient {
     signal?: AbortSignal,
     extraHeaders: Record<string, string> = {},
     forInfer = false,
+    operation?: HarnessIssue["operation"],
   ): Promise<T> {
     const headers = this.headers(
       {
@@ -362,15 +396,20 @@ export class B3IQClient {
     const requestId = res.headers.get("x-request-id") ?? undefined;
     const text = await res.text();
     if (!res.ok) {
+      if (operation) throw harnessError(res.status, text, operation, requestId);
       throw extractErrorDetails(res.status, text, requestId);
     }
     if (!text) return {} as T;
     return JSON.parse(text) as T;
   }
 
+  private agentRequest<T>(operation: HarnessIssue["operation"], method: string, path: string, body: unknown, signal?: AbortSignal) {
+    return this.requestJson<T>(method, path, body, signal, {}, false, operation);
+  }
+
   async listHarnessKinds(signal?: AbortSignal): Promise<B3IQHarnessKindResponse[]> {
-    const res = await this.requestJson<{ data?: B3IQHarnessKindResponse[] }>(
-      "GET",
+    const res = await this.agentRequest<{ data?: B3IQHarnessKindResponse[] }>(
+      "List harnesses", "GET",
       "/v1/agents/harnesses",
       undefined,
       signal,
@@ -379,8 +418,8 @@ export class B3IQClient {
   }
 
   async listAgents(signal?: AbortSignal): Promise<B3IQAgentResponse[]> {
-    const res = await this.requestJson<{ data?: B3IQAgentResponse[] }>(
-      "GET",
+    const res = await this.agentRequest<{ data?: B3IQAgentResponse[] }>(
+      "List agents", "GET",
       "/v1/agents",
       undefined,
       signal,
@@ -390,14 +429,14 @@ export class B3IQClient {
 
   async getAgent(name: string, signal?: AbortSignal): Promise<B3IQAgentResponse | null> {
     try {
-      return await this.requestJson<B3IQAgentResponse>(
-        "GET",
+      return await this.agentRequest<B3IQAgentResponse>(
+        "Look up agent", "GET",
         `/v1/agents/${encodeURIComponent(name)}`,
         undefined,
         signal,
       );
     } catch (err) {
-      if (err instanceof B3IQError && err.status === 404) {
+      if (err instanceof B3IQError && err.status === 404 && err.code === "agent_not_found") {
         return null;
       }
       throw err;
@@ -411,12 +450,12 @@ export class B3IQClient {
     const definition = buildAgentDefinition(opts);
     const existing = await this.getAgent(opts.name, signal);
     if (!existing) {
-      const created = await this.requestJson<B3IQAgentResponse>("POST", "/v1/agents", definition, signal);
+      const created = await this.agentRequest<B3IQAgentResponse>("Create agent", "POST", "/v1/agents", definition, signal);
       return { agent: created, action: "created" };
     }
     const { name: _omitName, ...patchBody } = definition;
-    const updated = await this.requestJson<B3IQAgentResponse>(
-      "PATCH",
+    const updated = await this.agentRequest<B3IQAgentResponse>(
+      "Update agent", "PATCH",
       `/v1/agents/${encodeURIComponent(opts.name)}`,
       { ...patchBody, upgrade: "on_wake" },
       signal,
@@ -524,7 +563,7 @@ export class B3IQClient {
     const requestId = res.headers.get("x-request-id") ?? undefined;
     if (!res.ok) {
       const errText = await res.text().catch(() => "");
-      throw extractErrorDetails(res.status, errText, requestId);
+      throw harnessError(res.status, errText, "Send turn", requestId);
     }
 
     const contentType = res.headers.get("content-type") ?? "";
@@ -572,7 +611,7 @@ export class B3IQClient {
     const requestId = res.headers.get("x-request-id") ?? undefined;
     if (!res.ok) {
       const errText = await res.text().catch(() => "");
-      throw extractErrorDetails(res.status, errText, requestId);
+      throw harnessError(res.status, errText, "Read events", requestId);
     }
     if (!res.body) {
       throw new B3IQError("B3IQ session event stream returned an empty body.", 502, "empty_stream", undefined, requestId);

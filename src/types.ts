@@ -48,7 +48,18 @@ export interface ReviewTiming {
   wall_ms?: number;
 }
 
+// Safe to persist with the browser-scoped review. No endpoint, agent name,
+// request ID, credential, provider message or request metadata.
+export interface HarnessIssue {
+  operation: "List harnesses" | "List agents" | "Look up agent" | "Create agent" | "Update agent" | "Send turn" | "Read events";
+  status: 403 | 404;
+  code: string;
+  reason?: "scope" | "scope_escalation";
+  explanation: string;
+}
+
 export interface HarnessEventRecord {
+  harness_issue?: HarnessIssue;
   seq: number;
   type: string;
   ts: string;

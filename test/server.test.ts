@@ -966,6 +966,61 @@ describe("PR Autopilot HTTP API & B3IQ Harness Integration", () => {
     }
   });
 
+  it("creates only on agent_not_found and limits harness diagnostics to public fields", async () => {
+    const calls: string[] = [];
+    let scenario = "feature_not_enabled";
+    const handle = await listenServer(http.createServer(async (req, res) => {
+      await readBody(req);
+      calls.push(req.method!);
+      res.setHeader("Connection", "close");
+      res.setHeader("Content-Type", "application/problem+json");
+      res.setHeader("x-request-id", "private-canary");
+      if (req.method === "GET" && scenario === "existing") {
+        res.end(JSON.stringify({name:"reviewer", revision:1}));
+        return;
+      }
+      if (req.method === "PATCH" || req.method === "POST") {
+        res.statusCode = 403;
+        res.end(JSON.stringify({code:"forbidden", reason:"scope_escalation", detail:"private-canary"}));
+        return;
+      }
+      res.statusCode = scenario === "personal" ? 403 : 404;
+      res.end(JSON.stringify(scenario === "personal"
+        ? {error:{code:"harness_personal_agent", message:"private-canary"}}
+        : {code:scenario, detail:"private-canary", hint:"private-canary", reason:"private-canary"}));
+    }));
+    const cfg = loadConfig({ B3IQ_API_URL: handle.url, B3IQ_API_KEY:"in-sandbox", DEMO_MODE:"0" });
+    const db = new ReviewStore(":memory:");
+    const orch = new ReviewOrchestrator(cfg, db, new B3IQClient(cfg));
+    const api = createApp(cfg, db, orch);
+    try {
+      for (const [lookup, methods, operation, expected] of [
+        ["feature_not_enabled", "GET", "Look up agent", "feature_not_enabled"],
+        ["route_not_found", "GET", "Look up agent", "route_not_found"],
+        ["private-canary", "GET", "Look up agent", "http_404"],
+        ["personal", "GET", "Look up agent", "harness_personal_agent"],
+        ["agent_not_found", "GET POST", "Create agent", "forbidden"],
+        ["existing", "GET PATCH", "Update agent", "forbidden"],
+      ]) {
+        calls.length = 0;
+        scenario = lookup;
+        const res = await api.request("/api/harnesses/ensure", {method:"POST"});
+        assert.equal(calls.join(" "), methods);
+        const data = await res.json() as { code:string; harness_issue:{ operation:string; code:string; status:number; reason?:string } };
+        assert.equal(data.code, expected);
+        assert.equal(data.harness_issue.code, expected);
+        assert.equal(data.harness_issue.status, res.status);
+        assert.equal(data.harness_issue.operation, operation);
+        if (expected === "forbidden") assert.equal(data.harness_issue.reason, "scope_escalation");
+        assert.doesNotMatch(JSON.stringify(data), /private-canary/);
+      }
+    } finally {
+      await orch.shutdown();
+      db.close();
+      await handle.close();
+    }
+  });
+
   it("retries transient 429/503, skips 403/404, omits Bearer in-sandbox on /v1/agents, and falls back to direct inference", async () => {
     let agentListAttempts = 0;
     let retryTestCalls = 0;
@@ -1074,6 +1129,12 @@ describe("PR Autopilot HTTP API & B3IQ Harness Integration", () => {
       assert.match(finished.summary, /Direct inference fallback/);
       assert.equal(finished.input?.source, "github");
       assert.equal(retryTestCalls, 3);
+      const fallback = finished.events?.find(event => event.type === "autopilot.harness.fallback");
+      assert.equal(fallback?.harness_issue?.operation, "Look up agent");
+      assert.equal(fallback?.harness_issue?.status, 403);
+      assert.equal(fallback?.harness_issue?.code, "feature_disabled");
+      assert.match(fallback?.summary || "", /HTTP 403.*feature_disabled/);
+      assert.doesNotMatch(fallback?.summary || "", /Harnesses disabled for org/);
 
       // Exhausted 429 concurrency_limited surfaces clear human-readable text
       await assert.rejects(

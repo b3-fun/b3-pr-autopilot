@@ -15,6 +15,7 @@ import { parseReviewOutput } from "./parser.ts";
 import type {
   HarnessCatalogEntry,
   HarnessEventRecord,
+  HarnessIssue,
   HarnessKind,
   PrContext,
   ReplayRecord,
@@ -144,6 +145,7 @@ export class ReviewOrchestrator {
     harnesses_enabled?: boolean;
     fallback_mode?: string;
     notice?: string;
+    harness_issue?: HarnessIssue;
   }> {
     if (this.config.demoMode) {
       const demoAgents: B3IQAgentResponse[] = [
@@ -220,7 +222,8 @@ export class ReviewOrchestrator {
           default_model: this.config.defaultModel,
           harnesses_enabled: false,
           fallback_mode: "direct-inference",
-          notice: "Managed agent harnesses disabled for this org — falling back to direct inference",
+          notice: `${err.harnessIssue?.explanation ?? "The harness catalog is unavailable."} Falling back to direct inference.`,
+          harness_issue: err.harnessIssue,
         };
       }
       throw err;
@@ -296,33 +299,20 @@ export class ReviewOrchestrator {
       };
     }
 
-    try {
-      const res = await this.b3iq.ensureHarnessAgent(
-        {
-          name,
-          harnessKind,
-          model,
-          permissions: input.permissions ?? "auto",
-          providerConnection: input.provider_connection?.trim() || this.config.providerConnection || undefined,
-          providerName: input.provider?.trim() || this.config.providerName,
-          providerModel: this.config.providerModel || undefined,
-          instructions: REVIEWER_INSTRUCTIONS,
-        },
-        signal,
-      );
-      return { ...res, mode: "live" };
-    } catch (err) {
-      if (err instanceof B3IQError && (err.status === 403 || err.status === 404)) {
-        throw new B3IQError(
-          "Managed agent harnesses disabled for this org — falling back to direct inference",
-          err.status,
-          "harnesses_disabled",
-          "PR reviews will automatically run via direct b3os/default inference.",
-          err.requestId,
-        );
-      }
-      throw err;
-    }
+    const res = await this.b3iq.ensureHarnessAgent(
+      {
+        name,
+        harnessKind,
+        model,
+        permissions: input.permissions ?? "auto",
+        providerConnection: input.provider_connection?.trim() || this.config.providerConnection || undefined,
+        providerName: input.provider?.trim() || this.config.providerName,
+        providerModel: this.config.providerModel || undefined,
+        instructions: REVIEWER_INSTRUCTIONS,
+      },
+      signal,
+    );
+    return { ...res, mode: "live" };
   }
 
   startReview(input: StartReviewInput): ReviewRecord {
@@ -601,7 +591,7 @@ export class ReviewOrchestrator {
         );
       } catch (err) {
         if (err instanceof B3IQError && (err.status === 403 || err.status === 404)) {
-          await this.executeDirectInferenceReview(reviewId, current, prCtx, startTs, signal);
+          await this.executeDirectInferenceReview(reviewId, current, prCtx, startTs, signal, err.harnessIssue);
           return;
         }
         throw err;
@@ -632,7 +622,7 @@ export class ReviewOrchestrator {
         });
       } catch (err) {
         if (err instanceof B3IQError && (err.status === 403 || err.status === 404)) {
-          await this.executeDirectInferenceReview(reviewId, current, prCtx, startTs, signal);
+          await this.executeDirectInferenceReview(reviewId, current, prCtx, startTs, signal, err.harnessIssue);
           return;
         }
         throw err;
@@ -735,11 +725,15 @@ export class ReviewOrchestrator {
     prCtx: PrContext,
     startTs: number,
     signal: AbortSignal,
+    issue?: HarnessIssue,
   ): Promise<void> {
     this.recordEvent(reviewId, {
       type: "autopilot.harness.fallback",
       ts: new Date().toISOString(),
-      summary: "Managed agent harnesses disabled for this org — falling back to direct inference",
+      harness_issue: issue,
+      summary: issue
+        ? `${issue.operation} · HTTP ${issue.status} · ${issue.code}${issue.reason ? ` / ${issue.reason}` : ""}. ${issue.explanation} Using direct inference.`
+        : "Managed harness unavailable. Using direct inference.",
     });
 
     const { text, context } = buildTurnPayload(prCtx, current.mode, current.focus);

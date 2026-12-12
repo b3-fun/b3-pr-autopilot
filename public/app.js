@@ -336,7 +336,7 @@ async function refreshHarnesses() {
       showBanner(
         "info",
         "Direct inference mode",
-        res.data.notice || "Managed agent harnesses disabled for this org — falling back to direct inference",
+        res.data.notice || "The harness catalog is unavailable. Reviews can use direct inference.",
       );
     }
   } else if (!res.ok) {
@@ -345,7 +345,7 @@ async function refreshHarnesses() {
       isDisabled ? "info" : "error",
       isDisabled ? "Direct inference mode" : "Harness gateway unreachable",
       isDisabled
-        ? "Managed agent harnesses disabled for this org — falling back to direct inference."
+        ? "The harness catalog is unavailable. Reviews can use direct inference."
         : res.data.hint
           ? `${res.data.error} ${res.data.hint}`
           : res.data.error || "Could not load harness catalog.",
@@ -508,6 +508,22 @@ function mergeLiveMeters(prev, next) {
 const reviewStreams = new Map();
 let selectionVersion = 0;
 
+// Only display operation labels and problem codes the service recognizes.
+// Saved reviews from before diagnostics were added have no harness_issue.
+const harnessOperations = new Set(["List harnesses", "List agents", "Look up agent", "Create agent", "Update agent", "Send turn", "Read events"]);
+const harnessCodes = new Set(["feature_not_enabled", "feature_disabled", "agent_not_found", "route_not_found",
+  "agent_session_not_found", "harness_personal_agent", "forbidden", "scope_escalation", "http_403", "http_404"]);
+function harnessDetail(issue) {
+  if (!issue || !harnessOperations.has(issue.operation) || ![403,404].includes(issue.status)) return "";
+  const code = harnessCodes.has(issue.code) && !issue.code.startsWith("http_") ? ` · ${issue.code}` : "";
+  const reason = ["scope", "scope_escalation"].includes(issue.reason) ? ` · ${issue.reason}` : "";
+  const why = issue.reason === "scope_escalation" || issue.code === "scope_escalation" ? "The agent needs permissions beyond this service."
+    : issue.code === "harness_personal_agent" ? "This personal agent has restricted access."
+    : issue.code === "feature_not_enabled" || issue.code === "feature_disabled" ? "Managed harnesses are not enabled."
+    : issue.status === 403 ? "Access was denied." : "The requested resource was unavailable.";
+  return `${issue.operation} · HTTP ${issue.status}${code}${reason}. ${why}`;
+}
+
 const reviewMilestones = new Map([
   ["autopilot.github.fetch", ["GitHub", "Requesting the pull request diff"]],
   ["autopilot.github.ready", ["GitHub", "Diff received"]],
@@ -543,7 +559,9 @@ function logReviewEvent(run, event, previous) {
   const action = source === "Agent" ? toolAction(paired ? previous.tool_input : event.tool_input) : "";
   const message = !action ? label : event.type === "harness.tool.requested" ? action : `${action} · response`;
   const failed = ["error", "failed"].includes(event.tool_status);
-  const detail = Number.isFinite(event.duration_ms) ? formatDuration(event.duration_ms) : "";
+  const detail = event.type === "autopilot.harness.fallback"
+    ? harnessDetail(event.harness_issue)
+    : Number.isFinite(event.duration_ms) ? formatDuration(event.duration_ms) : "";
   run.log(source, failed ? "Tool reported an error" : message, { detail, tone: failed ? "warning" : tone });
 }
 
@@ -899,7 +917,8 @@ function renderSteps(events) {
     starting:"Requested", unknown:"No confirmed session" }[path];
   badge.dataset.tone = fallback ? "warning" : path === "managed" ? "brand" : "quiet";
   const note = document.getElementById("agent-note");
-  note.textContent = fallback ? `${agent} unavailable. Direct model fallback · No managed session.`
+  const issue = fallback && events.find(e => e.type === "autopilot.harness.fallback")?.harness_issue;
+  note.textContent = fallback ? `${agent} · ${issue?.explanation || "Managed harness unavailable."}`
     : path === "sample" ? "Offline example · Commands and timings are simulated."
     : path === "managed" ? [r.agent_name, r.model].filter(Boolean).join(" · ")
     : r.status === "failed" ? r.error_message || "Review failed before the session started."
@@ -1535,7 +1554,7 @@ function syncSource() {
   document.getElementById("source-hint").textContent = paste
     ? state.demo ? "Preview only · No model call or history" : "Sent to inference only. Remove secrets before pasting."
     : state.demo ? "Simulated steps · Choose Fix for a patch"
-    : state.direct ? "Direct inference fallback · No managed agent"
+    : state.direct ? "Harness catalog unavailable · Direct inference fallback"
     : "Run sets up the selected agent. History stays in this browser.";
   if (!els.launchBtn.disabled) els.launchBtnLabel.textContent = paste && state.demo ? "Preview" : "Run";
 }
@@ -1707,12 +1726,15 @@ function initInteractions() {
         );
         await refreshHarnesses();
       } else {
+        const detail = harnessDetail(res.data.harness_issue);
+        if (detail) run?.log("Harness", "Setup unavailable", {detail, tone:"warning"});
         run?.end("Agent setup failed", {tone:"error"});
         const isDisabled = res.status === 403 || res.status === 404 || res.data.code === "harnesses_disabled";
         showBanner(
           isDisabled ? "info" : "error",
-          isDisabled ? "Direct inference mode" : "Provisioning failed",
-          res.data.error || "Unable to provision harness agent.",
+          isDisabled ? "Agent setup unavailable" : "Provisioning failed",
+          isDisabled ? `${res.data.harness_issue?.explanation || "Setup unavailable."} Reviews can use direct inference.`
+            : res.data.error || "Unable to provision harness agent.",
         );
       }
     } finally {
@@ -1789,8 +1811,10 @@ function initInteractions() {
       upsertHistoryItem(review);
     }
     renderActiveReview();
-    if (review.transient || !["running","queued"].includes(review.status)) finishReview(run, review);
-    else openReviewStream(review.id, run);
+    if (review.transient || !["running","queued"].includes(review.status)) {
+      state.activeEvents.forEach((event, i) => logReviewEvent(run, event, state.activeEvents[i - 1]));
+      finishReview(run, review);
+    } else openReviewStream(review.id, run);
   }
 
   // Publish Shareable Replay
