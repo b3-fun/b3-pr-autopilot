@@ -17,6 +17,8 @@ const STATIC_FILES: Record<string, { file: string; contentType: string; binary?:
   "/index.html": { file: "index.html", contentType: "text/html; charset=utf-8" },
   "/b3iq-ui.css": { file: "b3iq-ui.css", contentType: "text/css; charset=utf-8" },
   "/styles.css": { file: "styles.css", contentType: "text/css; charset=utf-8" },
+  "/b3iq-activity.js": { file: "b3iq-activity.js", contentType: "application/javascript; charset=utf-8" },
+
   "/app.js": { file: "app.js", contentType: "application/javascript; charset=utf-8" },
   "/manrope.woff2": { file: "manrope.woff2", contentType: "font/woff2", binary: true },
   "/geist-mono.woff2": { file: "geist-mono.woff2", contentType: "font/woff2", binary: true },

@@ -8,8 +8,6 @@ const state = {
   activeReview: null,
   activeEvents: [],
   severityFilter: "all",
-  eventSource: null,
-  pollTimer: null,
   traceOpen: false,
   setupExpanded: false,
 };
@@ -166,7 +164,7 @@ async function apiFetch(relPath, opts = {}) {
     } catch {
       json = { error: text || `HTTP ${res.status}` };
     }
-    return { ok: res.ok, status: res.status, data: json };
+    return { ok: res.ok, status: res.status, data: json || {} };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     return { ok: false, status: 0, data: { error: `Network error: ${msg}`, code: "network_error" } };
@@ -505,129 +503,173 @@ function mergeLiveMeters(prev, next) {
     },
   };
 }
-function closeEventStream() {
-  if (state.eventSource) {
-    state.eventSource.close();
-    state.eventSource = null;
-  }
-  if (state.pollTimer) {
-    clearInterval(state.pollTimer);
-    state.pollTimer = null;
-  }
+// A review can finish while the operator inspects an earlier result. Keep
+// its events with its own subscription and only redraw the selected review.
+const reviewStreams = new Map();
+let selectionVersion = 0;
+
+const reviewMilestones = new Map([
+  ["autopilot.github.fetch", ["GitHub", "Requesting the pull request diff"]],
+  ["autopilot.github.ready", ["GitHub", "Diff received"]],
+  ["autopilot.harness.ensure", ["Harness", "Checking agent setup"]],
+  ["autopilot.harness.ready", ["Harness", "Agent ready"]],
+  ["autopilot.harness.fallback", ["Model", "Switched to direct inference", "warning"]],
+  ["job.queued", ["Harness", "Waiting for a session"]],
+  ["session.waking", ["Harness", "Waking the session"]],
+  ["harness.turn.started", ["Harness", "Review started"]],
+  ["harness.tool.requested", ["Agent", "Tool requested"]],
+  ["harness.tool.completed", ["Agent", "Tool returned"]],
+  ["harness.model.completed", ["Model", "Response received"]],
+  ["harness.turn.completed", ["Review", "Turn complete"]],
+  ["harness.turn.failed", ["Harness", "Turn failed", "error"]],
+  ["harness.turn.interrupted", ["Harness", "Turn interrupted", "warning"]],
+  ["autopilot.error", ["Review", "Processing failed", "error"]],
+]);
+
+// Tool names, inputs, event text and error messages can contain private data.
+function toolAction(input) {
+  if (typeof input !== "string") return "";
+  if (/^git (?:diff|fetch) /.test(input)) return "Read diff";
+  if (/^npm test\b/.test(input)) return "Test command";
+  return "";
+}
+
+function logReviewEvent(run, event, previous) {
+  const milestone = reviewMilestones.get(event.type);
+  if (!run || !milestone) return;
+  const [source, label, tone = "info"] = milestone;
+  const paired = previous?.type === "harness.tool.requested" && previous.tool_name === event.tool_name
+    && Number.isFinite(event.seq) && event.seq === previous.seq + 1;
+  const action = source === "Agent" ? toolAction(paired ? previous.tool_input : event.tool_input) : "";
+  const message = !action ? label : event.type === "harness.tool.requested" ? action : `${action} · response`;
+  const failed = ["error", "failed"].includes(event.tool_status);
+  const detail = Number.isFinite(event.duration_ms) ? formatDuration(event.duration_ms) : "";
+  run.log(source, failed ? "Tool reported an error" : message, { detail, tone: failed ? "warning" : tone });
+}
+
+function finishReview(run, review) {
+  if (!run) return;
+  if (review.status === "canceled") return run.end("Review canceled", {tone:"warning"});
+  if (review.status !== "completed") return run.end("Review failed", {tone:"error"});
+  if (review.preview) return run.end("Diff preview ready", {tone:"success"});
+  const count = review.findings?.length || 0;
+  run.log("Review", `${count} ${count === 1 ? "finding" : "findings"}${review.patch_diff?.trim() ? " · Patch proposed" : ""}`);
+  if (review.input?.truncated) run.end("Review ready · Partial diff", {tone:"warning"});
+  else run.end("Review ready", {tone:"success"});
 }
 
 async function selectReview(id) {
-  closeEventStream();
+  const selection = ++selectionVersion;
   closeExportMenu();
   const res = await apiFetch(`./api/reviews/${encodeURIComponent(id)}`);
-  if (!res.ok || !res.data.review) return;
-
+  if (selection !== selectionVersion) return;
+  if (!res.ok || !res.data.review) {
+    showBanner("error", "Could not open review", "Refresh the list and try again.");
+    return;
+  }
   state.activeReview = res.data.review;
-  state.activeEvents = res.data.review.events || [];
+  state.activeEvents = reviewStreams.get(id)?.events || res.data.review.events || [];
   state.severityFilter = "all";
   state.setupExpanded = false;
   syncSeverityTabSelection();
   renderHistoryList();
   renderActiveReview();
 
-  if (state.activeReview.status === "queued" || state.activeReview.status === "running") {
-    openReviewStream(state.activeReview.id);
+  if (["queued", "running"].includes(state.activeReview.status) && !reviewStreams.has(id)) {
+    const sample = reviewPath(state.activeReview, state.activeEvents) === "sample";
+    const run = window.B3Activity?.start({title:"Follow review", mode:sample ? "sample" : "live"});
+    openReviewStream(id, run);
   }
 }
 
-function openReviewStream(reviewId) {
-  closeEventStream();
-  const lastSeq = state.activeEvents.length > 0 ? state.activeEvents[state.activeEvents.length - 1].seq : 0;
-  const es = new EventSource(`./api/reviews/${encodeURIComponent(reviewId)}/stream?after_seq=${lastSeq}`);
-  state.eventSource = es;
-  let settled = false;
+function openReviewStream(reviewId, run) {
+  const events = state.activeEvents;
+  const seen = new Set(events.map(ev => ev.seq));
+  const selected = () => state.activeReview?.id === reviewId;
+  const path = `./api/reviews/${encodeURIComponent(reviewId)}`;
+  const es = new EventSource(`${path}/stream?after_seq=${events.at(-1)?.seq || 0}`);
+  let settled = false, polling = false, reconnecting = false, misses = 0;
+  reviewStreams.set(reviewId, {events});
+  events.forEach((event, i) => logReviewEvent(run, event, events[i - 1]));
 
-  const finalize = (finalReview) => {
-    if (settled || state.activeReview?.id !== reviewId) return;
+  function append(event) {
+    if (settled || seen.has(event.seq)) return false;
+    seen.add(event.seq);
+    events.push(event);
+    logReviewEvent(run, event, events.at(-2));
+    return true;
+  }
+
+  function close() {
     settled = true;
-    if (finalReview) {
-      state.activeReview = finalReview;
-      if (Array.isArray(finalReview.events) && finalReview.events.length >= state.activeEvents.length) {
-        state.activeEvents = finalReview.events;
-      }
-      upsertHistoryItem(finalReview);
-      renderActiveReview();
-    }
-    closeEventStream();
-  };
+    clearInterval(timer);
+    es.close();
+    reviewStreams.delete(reviewId);
+  }
 
-  es.addEventListener("harness", (ev) => {
+  function update(review) {
+    if (settled || review?.id !== reviewId) return;
+    let added = false;
+    for (const event of review.events || []) if (append(event)) added = true;
+    const terminal = ["completed", "failed", "canceled"].includes(review.status);
+    if (terminal) {
+      close();
+      finishReview(run, review);
+    }
+    upsertHistoryItem(review);
+    if (!selected()) return;
+    state.activeReview = mergeLiveMeters(state.activeReview, review);
+    if (terminal) {
+      renderActiveReview();
+    } else {
+      renderReportHeaderAndMeta();
+      renderTelemetry(state.activeReview);
+      if (added) renderEventStream(events, true);
+    }
+  }
+
+  es.addEventListener("harness", ev => {
     try {
-      if (state.activeReview?.id !== reviewId) return;
       const record = JSON.parse(ev.data);
-      if (!state.activeEvents.some((e) => e.seq === record.seq)) {
-        state.activeEvents.push(record);
-        renderEventStream(state.activeEvents, true);
+      if (append(record) && selected()) {
+        renderEventStream(events, true);
         updateLiveMetersFromEvent(record);
       }
-    } catch {}
+    } catch { /* A snapshot can recover a malformed event. */ }
   });
-
-  es.addEventListener("review.updated", (ev) => {
-    try {
-      if (state.activeReview?.id !== reviewId) return;
-      const updated = mergeLiveMeters(state.activeReview, JSON.parse(ev.data));
-      state.activeReview = updated;
-      upsertHistoryItem(updated);
-      renderReportHeaderAndMeta();
-      renderTelemetry(updated);
-    } catch {}
-  });
-
-  const handleTerminal = (ev) => {
-    try {
-      finalize(JSON.parse(ev.data));
-    } catch {
-      finalize(null);
-    }
-  };
-
-  es.addEventListener("review.completed", handleTerminal);
-  es.addEventListener("review.failed", handleTerminal);
+  for (const event of ["review.updated", "review.completed", "review.failed"]) {
+    es.addEventListener(event, ev => {
+      try { update(JSON.parse(ev.data)); }
+      catch { /* Let polling recover an interrupted packet. */ }
+    });
+  }
   es.onerror = () => {
-    if (state.activeReview && (state.activeReview.status === "completed" || state.activeReview.status === "failed")) {
-      closeEventStream();
-    }
+    if (settled || reconnecting) return;
+    reconnecting = true;
+    run?.log("Stream", "Connection interrupted · Checking saved progress", {tone:"warning"});
   };
+  es.onopen = () => { reconnecting = false; };
 
-  // Lightweight polling fallback guarantees live console updates even behind SSE-buffering proxies.
-  state.pollTimer = setInterval(async () => {
-    if (settled) {
-      closeEventStream();
-      return;
-    }
+  // Keep one request in flight even on a slow connection. A stale response
+  // cannot regress a completed review or overwrite a different selection.
+  const timer = setInterval(async () => {
+    if (settled || polling) return;
+    polling = true;
     try {
-      const res = await apiFetch(`./api/reviews/${encodeURIComponent(reviewId)}`);
-      const latest = res.ok ? res.data?.review : null;
-      if (!latest || state.activeReview?.id !== reviewId) return;
-      let added = false;
-      if (Array.isArray(latest.events)) {
-        for (const ev of latest.events) {
-          if (!state.activeEvents.some((e) => e.seq === ev.seq)) {
-            state.activeEvents.push(ev);
-            added = true;
-          }
-        }
+      const res = await apiFetch(path, {signal:AbortSignal.timeout(15000)});
+      if (settled) return;
+      if (res.ok && res.data.review) {
+        misses = 0;
+        update(res.data.review);
+      } else if (res.status === 404 || (++misses >= 5 && es.readyState !== EventSource.OPEN)) {
+        close();
+        run?.end("Review updates unavailable", {tone:"warning"});
+        if (selected()) showBanner("error", "Review updates unavailable", "Reopen the review from history.");
       }
-      if (latest.status === "completed" || latest.status === "failed" || latest.status === "canceled") {
-        finalize(latest);
-      } else {
-        const merged = mergeLiveMeters(state.activeReview, latest);
-        state.activeReview = merged;
-        upsertHistoryItem(merged);
-        renderReportHeaderAndMeta();
-        renderTelemetry(merged);
-        if (added) renderEventStream(state.activeEvents, true);
-      }
-    } catch {
-      // Ignore transient poll errors while harness turn is active
+    } finally {
+      polling = false;
     }
-  }, 750);
+  }, 1500);
 }
 
 function upsertHistoryItem(review) {
@@ -781,8 +823,7 @@ function stepList(events) {
       const paired = prev?.event.type === "harness.tool.requested" && prev.event.tool_name === ev.tool_name
         && Number.isFinite(ev.seq) && ev.seq === prev.event.seq + 1;
       const input = paired ? steps.pop().event.tool_input : ev.tool_input;
-      title = typeof input === "string" && /^git diff |^git fetch /.test(input) ? "Read diff"
-        : typeof input === "string" && /^npm test\b/.test(input) ? "Test command" : ev.tool_name || "Tool result";
+      title = toolAction(input) || ev.tool_name || "Tool result";
       steps.push({title, event:ev, input});
       continue;
     }
@@ -794,9 +835,11 @@ function stepList(events) {
 const playButton = document.getElementById("play-events");
 const stageList = document.getElementById("agent-stages");
 const stepDetail = document.getElementById("agent-detail");
-let replayTimer;
+let replayTimer, playbackRun;
 function resetPlayback() {
   clearTimeout(replayTimer);
+  playbackRun?.end("Replay stopped", {tone:"warning"});
+  playbackRun = null;
   replayTimer = null;
   playButton.textContent = "Replay steps";
   stepDetail.hidden = true;
@@ -817,15 +860,22 @@ playButton.addEventListener("click", () => {
   const playing = Boolean(replayTimer);
   resetPlayback();
   if (playing) return;
+  const sample = reviewPath(state.activeReview, state.activeEvents) === "sample";
+  const run = window.B3Activity?.start({title:"Replay saved steps",mode:sample ? "sample" : "live"});
+  playbackRun = run;
   playButton.textContent = "Stop replay";
   const buttons = [...stageList.querySelectorAll("button")];
   let index = 0;
   function advance() {
     if (index >= buttons.length) {
       replayTimer = null;
+      run?.end("Replay complete", {tone:"success"});
+      playbackRun = null;
       playButton.textContent = "Replay steps";
       return;
     }
+    const {event, input} = buttons[index].step;
+    logReviewEvent(run, { ...event, tool_input: input || event.tool_input });
     inspectStep(buttons[index++]);
     replayTimer = setTimeout(advance, 1550);
   }
@@ -1639,6 +1689,8 @@ function initInteractions() {
   els.ensureBtn.addEventListener("click", async () => {
     hideBanner();
     els.ensureBtn.disabled = true;
+    const run = window.B3Activity?.start({title:"Prepare coding agent",mode:state.demo ? "demo" : "live"});
+    run?.log("Harness", "Requesting agent setup");
     els.ensureLabel.textContent = "Provisioning…";
     try {
       const res = await apiFetch("./api/harnesses/ensure", {
@@ -1646,7 +1698,8 @@ function initInteractions() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ harness_kind: state.harness }),
       });
-      if (res.ok) {
+      if (res.ok && res.data.agent) {
+        run?.end("Agent ready", {tone:"success"});
         showBanner(
           "ok",
           "Harness ready",
@@ -1654,6 +1707,7 @@ function initInteractions() {
         );
         await refreshHarnesses();
       } else {
+        run?.end("Agent setup failed", {tone:"error"});
         const isDisabled = res.status === 403 || res.status === 404 || res.data.code === "harnesses_disabled";
         showBanner(
           isDisabled ? "info" : "error",
@@ -1689,7 +1743,13 @@ function initInteractions() {
       return;
     }
 
+    const mode = sample ? "sample" : state.demo ? "demo" : "live";
+    const title = paste ? (state.demo ? "Preview pasted diff" : "Review pasted diff") : "Review pull request";
+    const run = window.B3Activity?.start({title, mode});
+    run?.log("Review", paste ? (state.demo ? "Preparing preview" : "Requesting direct inference")
+      : mode === "live" ? "Submitting review" : "Loading the catalog example");
     els.launchBtn.disabled = true;
+    document.getElementById("sample-pr").disabled = true;
     els.launchBtnLabel.textContent = "Starting…";
     let res;
     try {
@@ -1705,16 +1765,18 @@ function initInteractions() {
       });
     } finally {
       els.launchBtn.disabled = false;
+      document.getElementById("sample-pr").disabled = false;
       syncSource();
     }
 
-    if (!res.ok) {
+    if (!res.ok || !res.data.review) {
+      run?.end("Could not start review", {tone:"error"});
       showBanner("error", "Could not start review", res.data.error || "Check the pull request URL.");
       return;
     }
 
     const review = res.data.review;
-    closeEventStream();
+    selectionVersion++;
     state.activeReview = review;
     state.activeEvents = review.events || [];
     state.severityFilter = "all";
@@ -1727,7 +1789,8 @@ function initInteractions() {
       upsertHistoryItem(review);
     }
     renderActiveReview();
-    if (!review.transient) openReviewStream(review.id);
+    if (review.transient || !["running","queued"].includes(review.status)) finishReview(run, review);
+    else openReviewStream(review.id, run);
   }
 
   // Publish Shareable Replay
@@ -1735,6 +1798,8 @@ function initInteractions() {
     if (!state.activeReview) return;
     hideBanner();
     els.publishReplayBtn.disabled = true;
+    const run = window.B3Activity?.start({title:"Publish replay",mode:"live"});
+    run?.log("Replay", "Requesting a shareable link");
     els.publishReplayLabel.textContent = "Publishing…";
     try {
       const res = await apiFetch(`./api/reviews/${encodeURIComponent(state.activeReview.id)}/replay`, {
@@ -1743,11 +1808,13 @@ function initInteractions() {
         body: JSON.stringify({}),
       });
 
-      if (!res.ok) {
+      if (!res.ok || !res.data.review?.replay_url) {
+        run?.end("Replay publication failed", {tone:"error"});
         showBanner("error", "Replay publish failed", res.data.error || "Unable to publish B3IQ Turn Replay.");
         return;
       }
 
+      run?.end("Replay published", {tone:"success"});
       upsertHistoryItem(res.data.review);
       if (state.activeReview?.id !== res.data.review.id) return;
       state.activeReview = res.data.review;
