@@ -1413,3 +1413,38 @@ a:hover {
 @media (max-width: 640px) {
   #pasted-diff { font-size: 16px; }
 }
+
+/* Findings lead completed reviews. An active run still opens on its live trace. */
+.console-grid .pane-timeline { order:2 }
+#focus-review { display:grid; gap:14px; min-width:0; padding:0 0 16px; border-bottom:1px solid var(--app-sborder) }
+#focus-review [hidden],#focus-review[hidden] { display:none }
+#focus-title { font-size:clamp(21px,2.3vw,32px); font-weight:680; letter-spacing:-.045em; line-height:1.18; margin:0; overflow-wrap:anywhere }
+.focus-code { border-radius:10px; background:#202125; color:#fbfbfc; overflow:hidden }
+.focus-code > div:first-child { display:flex; align-items:baseline; flex-wrap:wrap; gap:12px; padding:12px 16px; border-bottom:1px solid #ffffff20; font-size:12px; color:#cacbd1 }
+#focus-location { font:500 13px var(--b3-font-mono); color:white; overflow-wrap:anywhere }
+#focus-lines { padding:10px }
+.focus-line { display:block; white-space:pre-wrap; overflow-wrap:anywhere; font:500 14px/1.55 var(--b3-font-mono); padding:8px 12px; border-radius:4px }
+.focus-line.removed { background:#562c36; color:#ffced3 }
+.focus-line.added { background:#164734; color:#c7ffda }
+#focus-description { font-size:14px; line-height:1.6; margin:0; overflow-wrap:anywhere }
+#page-example, .focus-tools, #page-example span { display:flex; gap:10px; align-items:center; flex-wrap:wrap; font-size:13px }
+#page-example { gap:18px; padding:5px 0 }
+#page-example span { gap:6px }
+#page-example i { height:22px; width:22px; border-radius:5px; margin-left:2px }
+.swatch-red { background:#eb424d }
+.swatch-green { background:#2aba67 }
+.swatch-missing { border:1px dashed var(--app-stext) }
+#verification { margin-right:auto; font-size:13px; font-weight:600 }
+.focus-tools button { cursor:pointer }
+.focus-tools button:active { transform:translateY(1px) }
+@media(max-width:620px){
+ #verification,#page-example strong { flex-basis:100% }
+ .focus-line { font-size:12px; padding:6px }
+ #page-example,.focus-tools { gap:8px }
+}
+#focus-title { scroll-margin-top:16px }
+#focus-title:focus { outline:none }
+@media (max-width:500px) {
+ .pane-report .pane-title-group { flex-wrap:wrap; gap:6px }
+ .pane-report .pane-header { flex-wrap:wrap }
+}

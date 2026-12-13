@@ -902,28 +902,6 @@ export class ReviewOrchestrator {
         },
       },
       {
-        delay: 220,
-        event: {
-          type: "harness.tool.requested",
-          ts: new Date().toISOString(),
-          tool_name: "bash",
-          tool_input: "npm test -- catalog",
-          summary: "Tool requested: bash",
-        },
-      },
-      {
-        delay: 260,
-        event: {
-          type: "harness.tool.completed",
-          ts: new Date().toISOString(),
-          tool_name: "bash",
-          tool_status: "ok",
-          tool_output: "Simulated trace. No tests executed.",
-          duration_ms: 312,
-          summary: "Tool completed: bash (312ms)",
-        },
-      },
-      {
         delay: 240,
         event: {
           type: "harness.model.completed",
@@ -981,7 +959,7 @@ export class ReviewOrchestrator {
         },
       ],
       patch: review.mode === "fix" ? demoPatch : "",
-      tests_run: ["npm test -- catalog"],
+      tests_run: [],
     };
 
     const rawOutput = "```json\n" + JSON.stringify(demoPayload, null, 2) + "\n```";
@@ -1004,7 +982,7 @@ export class ReviewOrchestrator {
       duration_ms: 1580,
       totals: {
         model_calls: 1,
-        tool_calls: 2,
+        tool_calls: 1,
         errors: 0,
         input_tokens: 3420,
         output_tokens: 680,
@@ -1029,16 +1007,6 @@ export class ReviewOrchestrator {
           source: "harness",
           started_at: startedAt,
           duration_ms: 184,
-          status: "ok",
-        },
-        {
-          span_id: "0000000000000003",
-          parent_span_id: "0000000000000001",
-          kind: "tool",
-          name: "bash: npm test",
-          source: "harness",
-          started_at: startedAt,
-          duration_ms: 312,
           status: "ok",
         },
         {
@@ -1076,7 +1044,7 @@ export class ReviewOrchestrator {
         reasoning_tokens: 0,
         cost_usd: 0,
         model_calls: 1,
-        tool_calls: 2,
+        tool_calls: 1,
       },
       timing: {
         wake_ms: 42,

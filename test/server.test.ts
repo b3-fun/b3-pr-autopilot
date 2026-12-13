@@ -951,6 +951,11 @@ describe("PR Autopilot HTTP API & B3IQ Harness Integration", () => {
     const { review } = await res.json() as { review: ReviewRecord };
     const result = await orchestrator.waitForReview(review.id);
     assert.equal(result?.input?.source, "sample");
+    assert.deepEqual(result?.tests_run, []);
+    assert.ok(!store.getEvents(review.id).some(e => e.tool_input?.includes("npm test")));
+    assert.doesNotMatch(JSON.stringify(result?.trace), /npm test/);
+    const row = result!.findings[0].input_row!;
+    assert.equal(result!.input!.diff.split("\n")[row - 1], "+  return items.slice(start, start + size - 1);");
     assert.equal(result?.focus, "");
     assert.ok(result?.patch_diff);
     await assert.rejects(orchestrator.publishReplay(review.id), /Sample reviews/);

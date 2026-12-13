@@ -709,6 +709,10 @@ function renderActiveReview() {
   if (!r) return;
 
   const running = ["queued", "running"].includes(r.status);
+  const path = r.transient ? "direct" : reviewPath(r, state.activeEvents);
+  const who = path === "direct" ? "Direct inference" : path === "unknown" ? "Review" : agentLabel(r.harness_kind);
+  const mode = r.mode === "fix" ? "Fix" : "Review";
+  document.querySelector(".pane-report .pane-heading").textContent = who === "Review" ? mode : who + " · " + mode;
   resetPlayback();
   state.traceOpen = false;
   els.traceDrawer.hidden = true;
@@ -724,6 +728,9 @@ function renderActiveReview() {
   renderEventStream(state.activeEvents, false);
   renderTraceWaterfall(r);
   renderReportContent(r);
+  if (r.status === "completed" && !document.getElementById("focus-review").hidden) {
+    document.querySelector(".pane-report").scrollIntoView({block:"start", behavior:"instant"});
+  }
 }
 
 function renderReportHeaderAndMeta() {
@@ -945,7 +952,7 @@ function renderSteps(events) {
     const title = document.createElement("strong");
     title.textContent = step.title;
     const info = document.createElement("span");
-    info.textContent = failed ? "Failed" : Number.isFinite(ev.duration_ms) ? formatDuration(ev.duration_ms) : formatClock(ev.ts);
+    info.textContent = path === "sample" && step.title === "Test command" ? "Not run" : failed ? "Failed" : Number.isFinite(ev.duration_ms) ? formatDuration(ev.duration_ms) : formatClock(ev.ts);
     button.append(title, info);
     button.addEventListener("click", () => {
       const close = button.getAttribute("aria-pressed") === "true";
@@ -1310,6 +1317,7 @@ function renderEvidence(r) {
 }
 
 function renderReportContent(r) {
+  document.getElementById("focus-review").hidden = true;
   els.reportEmpty.hidden = true;
   renderEvidence(r);
   const patch = proposalFor(r);
@@ -1335,9 +1343,16 @@ function renderReportContent(r) {
   els.summaryText.textContent =
     r.summary || (r.status === "running" || r.status === "queued" ? "Harness is inspecting the pull request…" : "Completed.");
 
-  if (Array.isArray(r.tests_run) && r.tests_run.length > 0) {
+  if (r.input?.source === "sample") {
     els.testsRunList.hidden = false;
-    els.testsRunList.textContent = r.input?.source === "sample" ? "Sample command · Not run" : "Model reports · Unverified";
+    els.testsRunList.textContent = "Suggested test · Not run";
+    const cmd = document.createElement("code");
+    cmd.className = "test-chip";
+    cmd.textContent = "npm test -- catalog";
+    els.testsRunList.append(cmd);
+  } else if (Array.isArray(r.tests_run) && r.tests_run.length > 0) {
+    els.testsRunList.hidden = false;
+    els.testsRunList.textContent = "Model reports · Unverified";
     for (const cmd of r.tests_run) {
       const chip = document.createElement("span");
       chip.className = "test-chip";
@@ -1386,6 +1401,7 @@ function renderFilteredFindings(findings) {
   els.patchSection.hidden = els.patchViewer.hidden && visible.length === 0 && document.getElementById("proposal").hidden;
   els.detail.hidden = true;
   els.patchViewer.querySelector(".diff-target")?.classList.remove("diff-target");
+  document.getElementById("focus-review").hidden = true;
   if (visible.length === 0) {
     if (state.activeReview?.status === "completed" && state.severityFilter === "all") {
       const clean = document.createElement("div");
@@ -1455,6 +1471,57 @@ function renderFilteredFindings(findings) {
   inspectFinding(visible[0], ul.querySelector("button"), false);
 }
 
+// Pair a deletion with the exact cited PR text and old-side line in the
+// proposed patch. Ambiguous or unrelated edits stay in the full patch viewer.
+function renderFocus(f, target) {
+  const review = state.activeReview;
+  const focus = document.getElementById("focus-review");
+  focus.hidden = !target || review.status !== "completed";
+  if (focus.hidden) return;
+  const citation = target.lastElementChild.textContent.slice(1);
+  const matches = Array.from(document.querySelectorAll("#proposal-viewer .diff-del")).filter(row =>
+    row.dataset.file === f.file && Number(row.firstElementChild.textContent) === f.line &&
+    row.lastElementChild.textContent.slice(1) === citation);
+  const paired = matches.length === 1 && !matches[0].previousElementSibling?.classList.contains("diff-del") &&
+    matches[0].nextElementSibling?.classList.contains("diff-add");
+  const excerpt = document.getElementById("focus-lines");
+  excerpt.replaceChildren();
+  function line(text, kind) {
+    const code = document.createElement("code");
+    code.className = B3UI.cn("focus-line", kind);
+    code.textContent = text;
+    excerpt.append(code);
+  }
+  line(paired ? "- " + citation : citation, paired ? "removed" : "cited");
+  if (paired) {
+    let next = matches[0].nextElementSibling;
+    while (next?.classList.contains("diff-add") && excerpt.children.length < 5) {
+      line("+ " + next.lastElementChild.textContent.slice(1), "added");
+      next = next.nextElementSibling;
+    }
+    if (next?.classList.contains("diff-add")) line("… See full patch", "cited");
+  }
+  const sample = review.input.source === "sample";
+  document.getElementById("focus-title").textContent = f.title;
+  document.getElementById("focus-location").textContent = f.file + ":" + f.line;
+  document.getElementById("focus-kind").textContent = paired ? "Proposed change" : "Cited input";
+  document.getElementById("focus-description").textContent = f.explanation;
+  document.getElementById("page-example").hidden = !(sample && f.file === "src/catalog.ts" && f.line === 12);
+  document.getElementById("copy-full-proposal").hidden = !paired || !proposalFor(review);
+  document.getElementById("verification").textContent = sample ? "Sample · Tests not run"
+    : review.tests_run?.length ? "Model reports tests · Unverified" : "No test run reported";
+  document.getElementById("jump-to-trace").hidden = Boolean(review.transient);
+}
+document.getElementById("jump-to-trace").onclick = () => {
+  setExecutionExpanded(true);
+  els.executionToggle.focus({preventScroll:true});
+  document.querySelector(".pane-timeline").scrollIntoView({block:"start"});
+};
+document.getElementById("jump-to-input").onclick = () => {
+  els.patchViewer.focus({preventScroll:true});
+  els.patchSection.scrollIntoView({block:"start"});
+};
+
 function inspectFinding(f, trigger, moveFocus) {
   els.findingsList.querySelector('[aria-pressed="true"]')?.setAttribute("aria-pressed", "false");
   trigger.setAttribute("aria-pressed", "true");
@@ -1467,9 +1534,17 @@ function inspectFinding(f, trigger, moveFocus) {
   document.getElementById("line-note").textContent = target ? ""
     : els.patchViewer.hidden ? "No saved input." : "No unique match in the input. Verify this location manually.";
   if (target) target.classList.add("diff-target");
+  renderFocus(f, target);
   els.patchViewer.scrollTop = target
     ? target.getBoundingClientRect().top - els.patchViewer.getBoundingClientRect().top + els.patchViewer.scrollTop - els.patchViewer.clientHeight / 2 : 0;
   els.patchViewer.scrollLeft = 0;
+  if (moveFocus && target && !document.getElementById("focus-review").hidden) {
+    const heading = document.getElementById("focus-title");
+    heading.tabIndex = -1;
+    heading.focus({preventScroll:true});
+    heading.scrollIntoView({block:"start"});
+    return;
+  }
   if (moveFocus) {
     const focusTarget = els.patchViewer.hidden ? els.back : els.patchViewer;
     focusTarget.focus({ preventScroll: true });
@@ -1490,6 +1565,7 @@ function renderDiffViewer(diffText, viewer) {
   if (!diffText) return;
   const fragment = document.createDocumentFragment();
   const lines = diffText.replace(/\r\n/g, "\n").split("\n");
+  let oldFile = "";
   let oldLine = 0, newLine = 0, oldRemaining = 0, remaining = 0;
   for (const line of lines) {
     const row = document.createElement("div");
@@ -1498,9 +1574,11 @@ function renderDiffViewer(diffText, viewer) {
     row.className = "diff-line";
     const hunk = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line);
     if (line.startsWith("diff --git ")) {
+      oldFile = "";
       oldRemaining = remaining = 0;
       row.classList.add("diff-file");
     } else if (!oldRemaining && !remaining && (line.startsWith("--- ") || line.startsWith("+++ "))) {
+      if (line.startsWith("--- ")) oldFile = line.slice(4).replace(/^a\//, "");
       row.classList.add("diff-file");
     } else if (hunk) {
       oldLine = Number(hunk[1]);
@@ -1516,7 +1594,7 @@ function renderDiffViewer(diffText, viewer) {
       if (line[0] !== "-") {
         if (remaining > 0) remaining--;
         gutter.textContent = String(newLine++);
-      } else row.classList.add("diff-del");
+      } else { row.classList.add("diff-del"); row.dataset.file = oldFile; }
     }
     const code = document.createElement("span");
     code.textContent = line || " ";

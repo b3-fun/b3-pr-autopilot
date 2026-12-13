@@ -310,6 +310,25 @@
                   </div>
                 </div>
 
+                <section id="focus-review" hidden aria-labelledby="focus-title">
+                  <h2 id="focus-title"></h2>
+                  <div class="focus-code">
+                    <div><strong id="focus-location"></strong><span id="focus-kind"></span></div>
+                    <div id="focus-lines"></div>
+                  </div>
+                  <div id="page-example" hidden>
+                    <strong>Example · First page of 2 items</strong>
+                    <span>Expected <i aria-label="Red" class="swatch-red"></i><i aria-label="Green" class="swatch-green"></i></span>
+                    <span>Received <i aria-label="Red" class="swatch-red"></i><i aria-label="Missing" class="swatch-missing"></i></span>
+                  </div>
+                  <p id="focus-description"></p>
+                  <div class="focus-tools">
+                    <span id="verification"></span>
+                    <button type="button" class="b3-btn b3-btn-raised" data-size="sm" id="jump-to-input">View input</button>
+                    <button type="button" class="b3-btn b3-btn-raised" data-size="sm" id="jump-to-trace">View trace</button>
+                    <span class="copy-wrap" id="copy-full-proposal"><button type="button" class="b3-btn b3-btn-brand" data-size="sm" command="--copy" commandfor="proposal-raw">Copy full patch</button><span class="copy-tip" role="status"></span></span>
+                  </div>
+                </section>
                 <div id="summary-section" class="report-section" hidden>
                   <span id="summary-heading" class="b3-label">Summary</span>
                   <p id="summary-text" class="summary-text"></p>
