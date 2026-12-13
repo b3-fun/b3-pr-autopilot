@@ -3,6 +3,7 @@ import {
   agentNameForHarness,
   B3IQClient,
   B3IQError,
+  DIRECT_REVIEW_INSTRUCTIONS,
   REVIEWER_INSTRUCTIONS,
   type B3IQAgentResponse,
   type B3IQHarnessKindResponse,
@@ -459,10 +460,10 @@ export class ReviewOrchestrator {
       input.diff,
     ].filter(Boolean).join("\n");
     const completion = await this.b3iq.chatCompletion(
-      [{ role: "system", content: REVIEWER_INSTRUCTIONS }, { role: "user", content: instructions }],
+      [{ role: "system", content: DIRECT_REVIEW_INSTRUCTIONS }, { role: "user", content: instructions }],
       { model: this.config.defaultModel, temperature: 0.1, max_tokens: 4096, signal },
     );
-    return { ...base, model: completion.model, ...groundReview(input, parseReviewOutput(completion.content), mode) };
+    return { ...base, model: completion.model, ...groundReview(input, parseReviewOutput(completion.content), mode), tests_run: [] };
   }
 
   async runEvalCase(input: EvalCaseInput, signal?: AbortSignal): Promise<Record<string, unknown>> {
@@ -497,7 +498,7 @@ export class ReviewOrchestrator {
 
     const completion = await this.b3iq.chatCompletion(
       [
-        { role: "system", content: REVIEWER_INSTRUCTIONS },
+        { role: "system", content: DIRECT_REVIEW_INSTRUCTIONS },
         { role: "user", content: prompt },
       ],
       { model: this.config.defaultModel, temperature: 0.1, max_tokens: 2048, signal },
@@ -748,7 +749,7 @@ export class ReviewOrchestrator {
     const modelStart = Date.now();
     const completion = await this.b3iq.chatCompletion(
       [
-        { role: "system", content: REVIEWER_INSTRUCTIONS },
+        { role: "system", content: DIRECT_REVIEW_INSTRUCTIONS },
         { role: "user", content: `${text}\n\n${contextBlock}` },
       ],
       {
@@ -788,7 +789,7 @@ export class ReviewOrchestrator {
       findings: parsed.findings,
       patch_diff: parsed.patch_diff,
       raw_output: completion.content,
-      tests_run: parsed.tests_run,
+      tests_run: [], // Direct inference cannot execute commands.
       usage: {
         input_tokens: completion.usage.prompt_tokens,
         output_tokens: completion.usage.completion_tokens,

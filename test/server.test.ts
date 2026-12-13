@@ -548,7 +548,7 @@ describe("PR Autopilot HTTP API & B3IQ Harness Integration", () => {
                       },
                     ],
                     patch: "",
-                    tests_run: [],
+                    tests_run: ["npm test"], // Model claim unsupported by this tool-free path.
                   }),
                 },
               },
@@ -934,6 +934,7 @@ describe("PR Autopilot HTTP API & B3IQ Harness Integration", () => {
     const { review } = await res.json() as { review: ReviewRecord };
     assert.equal(review.input?.diff, diff);
     assert.equal(review.input?.source, "paste");
+    assert.deepEqual(review.tests_run, []);
     assert.equal(review.findings[0].input_row, 5);
     assert.equal(review.id, undefined);
     assert.equal(store.listReviews().length, count);
@@ -1127,7 +1128,7 @@ describe("PR Autopilot HTTP API & B3IQ Harness Integration", () => {
                       },
                     ],
                     patch: "",
-                    tests_run: [],
+                    tests_run: ["npm test"], // Model claim unsupported by this tool-free path.
                   }),
                 },
               },
@@ -1180,6 +1181,7 @@ describe("PR Autopilot HTTP API & B3IQ Harness Integration", () => {
       assert.equal(finished.status, "completed");
       assert.equal(finished.verdict, "request_changes");
       assert.match(finished.summary, /Direct inference fallback/);
+      assert.deepEqual(finished.tests_run, []);
       assert.equal(finished.input?.source, "github");
       assert.equal(retryTestCalls, 3);
       const fallback = finished.events?.find(event => event.type === "autopilot.harness.fallback");
