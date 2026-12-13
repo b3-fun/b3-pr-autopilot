@@ -292,6 +292,8 @@ function initCopyButtons() {
 
 // Load health & harnesses
 async function loadSystemInfo() {
+  // Start discovery in parallel. Apply the deployment defaults before the catalog.
+  const catalog = apiFetch("./api/harnesses");
   const health = await apiFetch("./healthz");
   if (health.ok) {
     const mode = health.data.mode || "live";
@@ -316,11 +318,11 @@ async function loadSystemInfo() {
     els.modeStatus.dataset.tone = "error";
   }
 
-  await refreshHarnesses();
+  await refreshHarnesses(catalog);
 }
 
-async function refreshHarnesses() {
-  const res = await apiFetch("./api/harnesses");
+async function refreshHarnesses(catalog = apiFetch("./api/harnesses")) {
+  const res = await catalog;
   if (res.ok && Array.isArray(res.data.harnesses) && res.data.harnesses.length > 0) {
     state.harnesses = res.data.harnesses;
     state.direct = res.data.harnesses_enabled === false;
@@ -375,12 +377,8 @@ async function loadReviews(selectId) {
   els.historyCount.textContent = String(state.reviews.length);
   renderHistoryList();
 
-  if (selectId) {
-    await selectReview(selectId);
-  } else if (!state.activeReview && state.reviews.length > 0) {
-    const latestCompleted = state.reviews.find((r) => r.status === "completed") || state.reviews[0];
-    await selectReview(latestCompleted.id);
-  }
+  // History is shared. Opening a previous review is an explicit action.
+  if (selectId) await selectReview(selectId);
 }
 
 function reviewOutcomeLabel(r) {

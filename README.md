@@ -1,6 +1,6 @@
 # PR Autopilot
 
-**Why did the catalog skip an item?** Choose **Watch a sample review** to see how a coding agent spots an off-by-one error. Inspect the command, jump to the line and compare the proposed fix. The sample uses simulated events and timings.
+Review a GitHub pull request or paste a diff. Follow the agent’s checks, jump to the line that broke and inspect a proposed fix.
 
 <p align="center">
   <a href="https://b3iq.org/deploy?repo=https://github.com/b3-fun/b3-pr-autopilot">
@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <img src="./assets/preview.png" alt="PR Autopilot showing a simulated OpenCode tool call and the pagination finding" width="1040" />
+  <a href="https://pr-autopilot.b3iq.app"><img src="./assets/preview.png" alt="Simulated OpenCode review showing the pagination bug and a proposed change to the catalog" width="1040" /></a>
 </p>
 
 ## Review a change
