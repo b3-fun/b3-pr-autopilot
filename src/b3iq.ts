@@ -1,5 +1,19 @@
-import { randomUUID } from "node:crypto";
-import type { AppConfig } from "./config.ts";
+import {
+  type Agent,
+  type AgentCreateRequest,
+  type AgentHarnessKind,
+  type AgentMessageRequest,
+  type AgentReplayCreate,
+  type AgentSessionEvent,
+  type AgentUpdateRequest,
+  B3IQ,
+  B3IQAbortError,
+  B3IQConnectionError,
+  B3IQError as SdkError,
+  B3IQTimeoutError,
+  type ClientOptions,
+  type EventStream,
+} from "@b3iq/sdk";
 import type {
   HarnessEventRecord,
   HarnessIssue,
@@ -10,6 +24,7 @@ import type {
   TurnTrace,
 } from "./types.ts";
 
+/** A failed B3IQ call, or a request the reviewer refuses, as the console and the review record report it. */
 export class B3IQError extends Error {
   readonly status: number;
   readonly code: string;
@@ -28,37 +43,12 @@ export class B3IQError extends Error {
   }
 }
 
-export interface B3IQHarnessKindResponse {
-  kind: HarnessKind;
-  name: string;
-  driver: string;
-  versions: string[];
-  default_version: string;
-  modes: string[];
-  auth?: {
-    node?: boolean;
-    key?: boolean | string[];
-  };
-}
+/** One harness the node runs, as its catalog lists it. */
+export type B3IQHarnessKindResponse = AgentHarnessKind;
 
-export interface B3IQAgentResponse {
-  metadata?: { app?:string };
-  api?: { scopes?: string[]; spend_cap_usd?: number };
-  id: string;
-  name: string;
-  revision: number;
-  instances: number;
-  harness?: {
-    kind: HarnessKind;
-    version?: string;
-    model?: string;
-    permissions?: string;
-    mode?: string;
-  };
-  egress?: { mode: string; allow?: string[] };
-  created_at?: string;
-  updated_at?: string;
-}
+/** The members of an agent the app reads. */
+export type B3IQAgentResponse = Pick<Agent, "id" | "name" | "revision" | "instances"> &
+  Partial<Pick<Agent, "metadata" | "api" | "harness" | "egress" | "created_at" | "updated_at">>;
 
 export interface EnsureAgentOptions {
   name: string;
@@ -131,43 +121,11 @@ export const HARNESS_DEFAULT_EGRESS = [
   "files.pythonhosted.org",
 ];
 
-const TRANSIENT_RETRY_STATUSES = new Set([429, 503]);
-const DEFAULT_RETRY_DELAYS_MS = [1500, 3000, 5000];
-const MAX_RETRY_AFTER_MS = 6000;
+/** How many times the SDK sends a call again after the API was busy or unreachable. */
+const MAX_RETRIES = 3;
 
-function parseRetryAfterMs(headerVal: string | null): number | null {
-  if (!headerVal) return null;
-  const trimmed = headerVal.trim();
-  if (!trimmed) return null;
-  const asNum = Number(trimmed);
-  if (Number.isFinite(asNum) && asNum >= 0) {
-    return Math.min(MAX_RETRY_AFTER_MS, Math.max(0, Math.round(asNum * 1000)));
-  }
-  const parsedDate = Date.parse(trimmed);
-  if (Number.isFinite(parsedDate)) {
-    return Math.min(MAX_RETRY_AFTER_MS, Math.max(0, parsedDate - Date.now()));
-  }
-  return null;
-}
-
-function sleepMs(ms: number, signal?: AbortSignal): Promise<void> {
-  if (ms <= 0) return Promise.resolve();
-  return new Promise<void>((resolve, reject) => {
-    if (signal?.aborted) {
-      reject(signal.reason ?? new Error("aborted"));
-      return;
-    }
-    const timer = setTimeout(() => {
-      signal?.removeEventListener("abort", onAbort);
-      resolve();
-    }, ms);
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(signal?.reason ?? new Error("aborted"));
-    };
-    signal?.addEventListener("abort", onAbort, { once: true });
-  });
-}
+/** A whole review comes back in one answer, so a model call may take as long as the route allows. */
+const CHAT_TIMEOUT_MS = 600_000;
 
 function formatErrorMessage(status: number, code: string, message: string): string {
   const lowCode = code.toLowerCase();
@@ -195,18 +153,12 @@ const harnessErrors = new Map([
   ["scope_escalation", "The agent requires permissions the service does not have."],
 ]);
 
-// Only these fixed labels and codes can reach the activity feed. B3IQ uses
-// RFC 9457 problem documents and some gateways return a nested error object.
-function harnessError(status: number, rawBody: string, operation: HarnessIssue["operation"], requestId?: string): B3IQError {
-  if (status !== 403 && status !== 404) return extractErrorDetails(status, rawBody, requestId);
-  let issue: { code?: unknown; reason?: unknown } = {};
-  try {
-    const body = JSON.parse(rawBody);
-    issue = body?.error && typeof body.error === "object" ? body.error : body ?? {};
-  } catch { /* An empty or non-JSON denial is still a denial. */ }
-  const code = typeof issue.code === "string" && harnessErrors.has(issue.code) ? issue.code : `http_${status}`;
-  const reason = status === 403 && (issue.reason === "scope" || issue.reason === "scope_escalation")
-    ? issue.reason : undefined;
+// Only these fixed labels and codes can reach the activity feed. A denial
+// without a problem body has no code of its own.
+function harnessError(err: SdkError, status: 403 | 404, operation: HarnessIssue["operation"]): B3IQError {
+  const code = err.problem && harnessErrors.has(err.code) ? err.code : `http_${status}`;
+  const reason = status === 403 && (err.reason === "scope" || err.reason === "scope_escalation")
+    ? err.reason : undefined;
   const explanation = reason === "scope" ? "The service lacks a required permission."
     : harnessErrors.get(reason || code) ?? (status === 403 ? "Access was denied." : "The harness resource was unavailable.");
   return new B3IQError(explanation, status, code, undefined, undefined, {
@@ -214,35 +166,30 @@ function harnessError(status: number, rawBody: string, operation: HarnessIssue["
   });
 }
 
-function extractErrorDetails(status: number, rawBody: string, requestId?: string): B3IQError {
-  try {
-    const parsed = JSON.parse(rawBody) as {
-      error?: string | { message?: string; code?: string; type?: string; hint?: string };
-      message?: string;
-      code?: string;
-      hint?: string;
-    };
-    const errObj = typeof parsed.error === "object" && parsed.error !== null ? parsed.error : null;
-    const rawMessage =
-      errObj?.message ||
-      (typeof parsed.error === "string" ? parsed.error : "") ||
-      parsed.message ||
-      `B3IQ API request failed with HTTP ${status}`;
-    const code = errObj?.code || errObj?.type || parsed.code || `http_${status}`;
-    const hint = errObj?.hint || parsed.hint;
-    const message = formatErrorMessage(status, code, rawMessage);
-    return new B3IQError(message, status, code, hint, requestId);
-  } catch {
-    const code = `http_${status}`;
-    const rawMessage = rawBody.trim().slice(0, 300) || `B3IQ API request failed with HTTP ${status}`;
+/**
+ * The app's own error for a failed SDK call. A 403 or 404 on an agent operation becomes a harness issue, which
+ * repeats nothing the API said but its code. An abort is the caller's own and passes through.
+ */
+function appError(err: unknown, operation?: HarnessIssue["operation"]): unknown {
+  if (!(err instanceof SdkError) || err instanceof B3IQAbortError) return err;
+  if (err instanceof B3IQConnectionError) {
     return new B3IQError(
-      formatErrorMessage(status, code, rawMessage),
-      status,
-      code,
-      undefined,
-      requestId,
+      `Unable to reach B3IQ gateway: ${err.detail}`,
+      503,
+      "b3iq_unreachable",
+      "Deployed on B3IQ the app needs no key. On your own machine set B3IQ_API_KEY, or run with DEMO_MODE=1 for offline UI preview.",
     );
   }
+  // An error without a failing answer (a timeout, an answer the SDK could not read) is the gateway's.
+  const status = err.status && err.status >= 400 ? err.status : err instanceof B3IQTimeoutError ? 504 : 502;
+  if (operation && (status === 403 || status === 404)) return harnessError(err, status, operation);
+  return new B3IQError(
+    formatErrorMessage(status, err.code, err.detail),
+    status,
+    err.code,
+    undefined,
+    err.requestId ?? undefined,
+  );
 }
 
 export function buildAgentDefinition(opts: EnsureAgentOptions): Record<string, unknown> {
@@ -326,131 +273,41 @@ export function agentNameForHarness(
   return kind === defaultHarness ? base : `${base}-${kind}`;
 }
 
+/** What the reviewer needs from B3IQ: managed agents, their turns and model calls, through `@b3iq/sdk`. */
 export class B3IQClient {
-  private readonly baseUrl: string;
-  private readonly apiKey: string;
-  private readonly retryDelaysMs: number[];
+  private readonly b3iq: B3IQ;
 
-  constructor(
-    config: Pick<AppConfig, "b3iqApiUrl" | "b3iqApiKey">,
-    opts: { retryDelaysMs?: number[] } = {},
-  ) {
-    this.baseUrl = config.b3iqApiUrl.replace(/\/+$/, "");
-    this.apiKey = config.b3iqApiKey.trim();
-    this.retryDelaysMs = opts.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS;
+  /**
+   * With no options the SDK finds its own way: the node's in-sandbox API when this runs as a deployed service
+   * (no key; the service's `uses:` grant decides what it may call), else https://api.b3iq.org with
+   * `B3IQ_API_KEY`.
+   */
+  constructor(options: ClientOptions = {}) {
+    this.b3iq = new B3IQ({ maxRetries: MAX_RETRIES, ...options });
   }
 
-  private headers(extra: Record<string, string> = {}, forInfer = false): Record<string, string> {
-    const out: Record<string, string> = { ...extra };
-    if (this.apiKey && this.apiKey !== "in-sandbox") {
-      out.Authorization = `Bearer ${this.apiKey}`;
-    } else if (forInfer) {
-      out.Authorization = "Bearer in-sandbox";
+  /** Awaits one SDK call and reports a failure as the app's own `B3IQError`. */
+  private async call<T>(request: PromiseLike<T>, operation?: HarnessIssue["operation"]): Promise<T> {
+    try {
+      return await request;
+    } catch (err) {
+      throw appError(err, operation);
     }
-    return out;
-  }
-
-  private async fetchWithRetry(
-    url: string,
-    init: RequestInit,
-    signal?: AbortSignal,
-  ): Promise<Response> {
-    const maxRetries = this.retryDelaysMs.length;
-    for (let attempt = 0; attempt <= maxRetries; attempt++) {
-      let res: Response;
-      try {
-        res = await fetch(url, { ...init, signal });
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        throw new B3IQError(
-          `Unable to reach B3IQ gateway at ${this.baseUrl}: ${msg}`,
-          503,
-          "b3iq_unreachable",
-          "Check B3IQ_API_URL (default http://127.0.0.1:7700 inside a B3IQ sandbox) or run with DEMO_MODE=1 for offline UI preview.",
-        );
-      }
-      if (TRANSIENT_RETRY_STATUSES.has(res.status) && attempt < maxRetries) {
-        await res.text().catch(() => "");
-        const retryAfter = parseRetryAfterMs(res.headers.get("retry-after"));
-        const delayMs = retryAfter !== null ? retryAfter : this.retryDelaysMs[attempt];
-        await sleepMs(delayMs, signal);
-        continue;
-      }
-      return res;
-    }
-    throw new B3IQError("B3IQ request failed after retries.", 503, "b3iq_retry_exhausted");
-  }
-
-  private async requestJson<T>(
-    method: string,
-    path: string,
-    body?: unknown,
-    signal?: AbortSignal,
-    extraHeaders: Record<string, string> = {},
-    forInfer = false,
-    operation?: HarnessIssue["operation"],
-  ): Promise<T> {
-    const headers = this.headers(
-      {
-        Accept: "application/json",
-        ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
-        ...extraHeaders,
-      },
-      forInfer,
-    );
-
-    const res = await this.fetchWithRetry(
-      `${this.baseUrl}${path}`,
-      {
-        method,
-        headers,
-        body: body !== undefined ? JSON.stringify(body) : undefined,
-      },
-      signal,
-    );
-
-    const requestId = res.headers.get("x-request-id") ?? undefined;
-    const text = await res.text();
-    if (!res.ok) {
-      if (operation) throw harnessError(res.status, text, operation, requestId);
-      throw extractErrorDetails(res.status, text, requestId);
-    }
-    if (!text) return {} as T;
-    return JSON.parse(text) as T;
-  }
-
-  private agentRequest<T>(operation: HarnessIssue["operation"], method: string, path: string, body: unknown, signal?: AbortSignal) {
-    return this.requestJson<T>(method, path, body, signal, {}, false, operation);
   }
 
   async listHarnessKinds(signal?: AbortSignal): Promise<B3IQHarnessKindResponse[]> {
-    const res = await this.agentRequest<{ data?: B3IQHarnessKindResponse[] }>(
-      "List harnesses", "GET",
-      "/v1/agents/harnesses",
-      undefined,
-      signal,
-    );
-    return Array.isArray(res.data) ? res.data : [];
+    const res = await this.call(this.b3iq.agents.listHarnesses({ signal }), "List harnesses");
+    return res.data;
   }
 
   async listAgents(signal?: AbortSignal): Promise<B3IQAgentResponse[]> {
-    const res = await this.agentRequest<{ data?: B3IQAgentResponse[] }>(
-      "List agents", "GET",
-      "/v1/agents",
-      undefined,
-      signal,
-    );
-    return Array.isArray(res.data) ? res.data : [];
+    const res = await this.call(this.b3iq.agents.listAgents(undefined, { signal }), "List agents");
+    return res.data;
   }
 
   async getAgent(name: string, signal?: AbortSignal): Promise<B3IQAgentResponse | null> {
     try {
-      return await this.agentRequest<B3IQAgentResponse>(
-        "Look up agent", "GET",
-        `/v1/agents/${encodeURIComponent(name)}`,
-        undefined,
-        signal,
-      );
+      return await this.call(this.b3iq.agents.getAgent(name, { signal }), "Look up agent");
     } catch (err) {
       if (err instanceof B3IQError && err.status === 404 && err.code === "agent_not_found") {
         return null;
@@ -466,7 +323,10 @@ export class B3IQClient {
     const definition = buildAgentDefinition(opts);
     const existing = await this.getAgent(opts.name, signal);
     if (!existing) {
-      const created = await this.agentRequest<B3IQAgentResponse>("Create agent", "POST", "/v1/agents", definition, signal);
+      const created = await this.call(
+        this.b3iq.agents.createAgent(definition as AgentCreateRequest, { signal }),
+        "Create agent",
+      );
       return { agent: created, action: "created" };
     }
     // A matching name alone does not establish ownership.
@@ -478,22 +338,15 @@ export class B3IQClient {
     if (existing.api?.spend_cap_usd != null) {
       patchBody.api = { scopes:["infer:run"], spend_cap_usd:existing.api.spend_cap_usd };
     }
-    const updated = await this.agentRequest<B3IQAgentResponse>(
-      "Update agent", "PATCH",
-      `/v1/agents/${encodeURIComponent(opts.name)}`,
-      { ...patchBody, upgrade: "on_wake" },
-      signal,
+    const updated = await this.call(
+      this.b3iq.agents.updateAgent(opts.name, { ...patchBody, upgrade: "on_wake" } as AgentUpdateRequest, { signal }),
+      "Update agent",
     );
     return { agent: updated, action: "updated" };
   }
 
   async getSessionTrace(sessionId: string, signal?: AbortSignal): Promise<TurnTrace> {
-    return this.requestJson<TurnTrace>(
-      "GET",
-      `/v1/agents/sessions/${encodeURIComponent(sessionId)}/trace`,
-      undefined,
-      signal,
-    );
+    return this.call(this.b3iq.agents.getSessionTrace(sessionId, { signal }));
   }
 
   async publishReplay(
@@ -501,65 +354,49 @@ export class B3IQClient {
     opts: { title?: string; share?: string; index?: boolean } = {},
     signal?: AbortSignal,
   ): Promise<ReplayRecord> {
-    const body: Record<string, unknown> = {
+    const body: AgentReplayCreate = {
       index: opts.index ?? false,
     };
     if (opts.title) body.title = opts.title.slice(0, 120);
-    if (opts.share) body.share = opts.share;
+    if (opts.share) body.share = opts.share as AgentReplayCreate["share"];
 
-    return this.requestJson<ReplayRecord>(
-      "POST",
-      `/v1/agents/sessions/${encodeURIComponent(sessionId)}/replays`,
-      body,
-      signal,
-    );
+    return this.call(this.b3iq.agents.createReplay(sessionId, body, { signal }));
   }
 
   async cancelSession(sessionId: string, signal?: AbortSignal): Promise<Record<string, unknown>> {
-    return this.requestJson<Record<string, unknown>>(
-      "POST",
-      `/v1/agents/sessions/${encodeURIComponent(sessionId)}/cancel`,
-      {},
-      signal,
-    );
+    return this.call(this.b3iq.agents.cancelSession(sessionId, { signal }));
   }
 
   async chatCompletion(
     messages: ChatMessage[],
     opts: { model?: string; temperature?: number; max_tokens?: number; signal?: AbortSignal } = {},
   ): Promise<{ content: string; model: string; usage: { prompt_tokens: number; completion_tokens: number } }> {
-    const res = await this.requestJson<{
-      model?: string;
-      choices?: Array<{ message?: { content?: string } }>;
-      usage?: { prompt_tokens?: number; completion_tokens?: number };
-    }>(
-      "POST",
-      "/v1/infer/chat/completions",
-      {
-        model: opts.model || "b3os/default",
-        messages,
-        temperature: opts.temperature ?? 0.1,
-        max_tokens: opts.max_tokens ?? 2048,
-      },
-      opts.signal,
-      {},
-      true,
+    const model = opts.model || "b3os/default";
+    const res = await this.call(
+      this.b3iq.infer.createChatCompletion(
+        {
+          model,
+          messages,
+          temperature: opts.temperature ?? 0.1,
+          max_tokens: opts.max_tokens ?? 2048,
+        },
+        { signal: opts.signal, timeoutMs: CHAT_TIMEOUT_MS },
+      ),
     );
 
-    const content = res.choices?.[0]?.message?.content ?? "";
     return {
-      content,
-      model: res.model || opts.model || "b3os/default",
+      content: res.choices[0]?.message.content ?? "",
+      model: res.model || model,
       usage: {
-        prompt_tokens: Number(res.usage?.prompt_tokens ?? 0),
-        completion_tokens: Number(res.usage?.completion_tokens ?? 0),
+        prompt_tokens: res.usage?.prompt_tokens ?? 0,
+        completion_tokens: res.usage?.completion_tokens ?? 0,
       },
     };
   }
 
+  /** Sends one turn to the instance and follows its events until the turn ends. */
   async sendHarnessTurnStream(input: SendTurnInput): Promise<TurnStreamResult> {
-    const url = `${this.baseUrl}/v1/agents/${encodeURIComponent(input.agentName)}/instances/${encodeURIComponent(input.instanceKey)}/messages`;
-    const body: Record<string, unknown> = {
+    const body: AgentMessageRequest = {
       text: input.text,
       conversation: input.conversation,
     };
@@ -570,83 +407,28 @@ export class B3IQClient {
       body.profile = input.profile;
     }
 
-    const res = await this.fetchWithRetry(
-      url,
-      {
-        method: "POST",
-        headers: this.headers({
-          "Content-Type": "application/json",
-          Accept: "text/event-stream",
-          "Idempotency-Key": randomUUID(),
-        }),
-        body: JSON.stringify(body),
-      },
-      input.signal,
-    );
-
-    const requestId = res.headers.get("x-request-id") ?? undefined;
-    if (!res.ok) {
-      const errText = await res.text().catch(() => "");
-      throw harnessError(res.status, errText, "Send turn", requestId);
-    }
-
-    const contentType = res.headers.get("content-type") ?? "";
-    if (contentType.includes("text/event-stream") && res.body) {
-      return this.consumeSseResponse(res.body, input.onEvent);
-    }
-
-    // Fallback when server replies synchronously with JSON (200 completed or 202 queued)
-    const session = (await res.json()) as Record<string, unknown>;
-    const sessionId = typeof session.id === "string" ? session.id : null;
-    const status = String(session.status ?? "");
-
-    if (sessionId && (status === "queued" || status === "running" || res.status === 202)) {
-      return this.streamExistingSession(sessionId, input.onEvent, input.signal);
-    }
-
-    const resultText = extractSessionResultText(session.result);
-    const usage = extractUsageFromObj(session.usage);
-    const timing = extractTimingFromObj(session.timing);
-    return {
-      session_id: sessionId,
-      trace_id: typeof session.trace_id === "string" ? session.trace_id : null,
-      woke_from: typeof session.woke_from === "string" ? session.woke_from : null,
-      status: status === "failed" ? "failed" : status === "canceled" ? "canceled" : "succeeded",
-      result_text: resultText,
-      usage,
-      timing,
-      error_message: extractErrorMessage(session.error),
-    };
+    const events = this.b3iq.agents
+      .sendMessage(input.agentName, input.instanceKey, body, { signal: input.signal })
+      .events();
+    return this.call(this.consumeEvents(events, input.onEvent), "Send turn");
   }
 
+  /** Follows a turn that was already sent, from its first event. */
   async streamExistingSession(
     sessionId: string,
     onEvent?: (event: Omit<HarnessEventRecord, "seq">) => void,
     signal?: AbortSignal,
   ): Promise<TurnStreamResult> {
-    const res = await this.fetchWithRetry(
-      `${this.baseUrl}/v1/agents/sessions/${encodeURIComponent(sessionId)}/events`,
-      {
-        method: "GET",
-        headers: this.headers({ Accept: "text/event-stream" }),
-      },
-      signal,
-    );
-    const requestId = res.headers.get("x-request-id") ?? undefined;
-    if (!res.ok) {
-      const errText = await res.text().catch(() => "");
-      throw harnessError(res.status, errText, "Read events", requestId);
-    }
-    if (!res.body) {
-      throw new B3IQError("B3IQ session event stream returned an empty body.", 502, "empty_stream", undefined, requestId);
-    }
-    const result = await this.consumeSseResponse(res.body, onEvent);
-    if (!result.session_id) result.session_id = sessionId;
-    return result;
+    const events = this.b3iq.agents.streamSession(sessionId, { signal });
+    return this.call(this.consumeEvents(events, onEvent), "Read events");
   }
 
-  private async consumeSseResponse(
-    body: ReadableStream<Uint8Array>,
+  /**
+   * Reads a turn's events to its end. Each one goes to `onEvent` as the activity feed shows it, and the turn's
+   * result, usage and timing add up in what this returns.
+   */
+  private async consumeEvents(
+    events: EventStream<AgentSessionEvent>,
     onEvent?: (event: Omit<HarnessEventRecord, "seq">) => void,
   ): Promise<TurnStreamResult> {
     const state: TurnStreamResult = {
@@ -669,53 +451,16 @@ export class B3IQClient {
     };
 
     const messageChunks: string[] = [];
-    const reader = body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
 
-    const processFrame = (rawFrame: string) => {
-      if (!rawFrame.trim()) return;
-      let eventName = "message";
-      const dataLines: string[] = [];
-
-      for (const line of rawFrame.split(/\r?\n/)) {
-        if (line.startsWith(":")) continue;
-        if (line.startsWith("event:")) {
-          eventName = line.slice("event:".length).trim();
-        } else if (line.startsWith("data:")) {
-          dataLines.push(line.slice("data:".length).trimStart());
-        }
-      }
-
-      if (dataLines.length === 0) return;
-      const dataStr = dataLines.join("\n");
-      let payload: Record<string, unknown>;
-      try {
-        payload = JSON.parse(dataStr) as Record<string, unknown>;
-      } catch {
-        onEvent?.({
-          type: eventName,
-          ts: new Date().toISOString(),
-          summary: dataStr.slice(0, 200),
-          text: dataStr,
-        });
-        return;
-      }
-
+    const processEvent = (payload: AgentSessionEvent) => {
       if (typeof payload.job_id === "string" && !state.session_id) {
         state.session_id = payload.job_id;
-      }
-      if (typeof payload.session_id === "string" && !state.session_id) {
-        state.session_id = payload.session_id;
-      }
-      if (typeof payload.id === "string" && payload.id.startsWith("ses_") && !state.session_id) {
-        state.session_id = payload.id;
       }
       if (typeof payload.trace_id === "string" && !state.trace_id) {
         state.trace_id = payload.trace_id;
       }
 
-      const outerType = typeof payload.type === "string" ? payload.type : eventName;
+      const outerType = payload.type;
       const ts = typeof payload.ts === "string" ? payload.ts : new Date().toISOString();
 
       if (outerType === "session.waking" && typeof payload.woke_from === "string") {
@@ -741,7 +486,8 @@ export class B3IQClient {
       }
 
       if (outerType === "job.succeeded" || outerType === "job.failed" || outerType === "job.canceled") {
-        const sessionObj = (payload.session as Record<string, unknown> | undefined) ?? payload;
+        // The terminal event carries the ended session.
+        const sessionObj: Record<string, unknown> = { ...(payload.job ?? payload) };
         if (typeof sessionObj.id === "string" && sessionObj.id.startsWith("ses_")) {
           state.session_id = sessionObj.id;
         }
@@ -781,7 +527,7 @@ export class B3IQClient {
       }
 
       // Unwrap `session.output` envelope carrying JSON-encoded `harness.*` event
-      let harnessPayload = payload;
+      let harnessPayload: Record<string, unknown> = payload;
       if (outerType === "session.output" && typeof payload.data === "string") {
         try {
           harnessPayload = JSON.parse(payload.data) as Record<string, unknown>;
@@ -795,8 +541,6 @@ export class B3IQClient {
           });
           return;
         }
-      } else if (outerType === "session.output" && payload.data && typeof payload.data === "object") {
-        harnessPayload = payload.data as Record<string, unknown>;
       }
 
       const hType = typeof harnessPayload.type === "string" ? harnessPayload.type : outerType;
@@ -954,27 +698,7 @@ export class B3IQClient {
       });
     };
 
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        let boundary = buffer.search(/\r?\n\r?\n/);
-        while (boundary !== -1) {
-          const frame = buffer.slice(0, boundary);
-          const sepMatch = buffer.slice(boundary).match(/^\r?\n\r?\n/);
-          buffer = buffer.slice(boundary + (sepMatch ? sepMatch[0].length : 2));
-          processFrame(frame);
-          boundary = buffer.search(/\r?\n\r?\n/);
-        }
-      }
-      buffer += decoder.decode();
-      if (buffer.trim()) {
-        processFrame(buffer);
-      }
-    } finally {
-      reader.releaseLock();
-    }
+    for await (const event of events) processEvent(event);
 
     if (!state.result_text && messageChunks.length > 0) {
       state.result_text = messageChunks.join("\n\n");

@@ -18,7 +18,7 @@ const server = serve(
   (info) => {
     const modeLabel = config.demoMode ? "DEMO" : "LIVE";
     console.log(
-      `[b3-pr-autopilot] listening on http://${info.address}:${info.port} (mode=${modeLabel}, b3iq=${config.b3iqApiUrl}, harness=${config.defaultHarness}, db=${config.dbPath})`,
+      `[b3-pr-autopilot] listening on http://${info.address}:${info.port} (mode=${modeLabel}, harness=${config.defaultHarness}, db=${config.dbPath})`,
     );
   },
 );

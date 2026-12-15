@@ -52,7 +52,7 @@ Deploy [b3iq.yaml](./b3iq.yaml) with access to B3IQ inference and agent read, wr
 - **History** — The server keeps reviews, source snapshots and traces in SQLite on `/data`. A 30-day HttpOnly cookie scopes access to this browser. Losing the cookie removes access but leaves records on disk. Rows created before browser scoping remain hidden.
 - **GitHub** — `GITHUB_TOKEN` is optional for public PRs. Set `GITHUB_WEBHOOK_SECRET` to enable signed deliveries to `POST /api/webhooks/github`. The default service port is public. Restrict access before exposing paid actions.
 
-For a local live run, unset `DEMO_MODE`, configure `B3IQ_API_URL` and supply `B3IQ_API_KEY` as a secret if your gateway requires it. Use `HOST=127.0.0.1 DATA_DIR=./data/live npm start` to keep live history separate.
+For a local live run, unset `DEMO_MODE` and set `B3IQ_API_KEY` to a key from [b3iq.org/dashboard/keys](https://b3iq.org/dashboard/keys). Use `HOST=127.0.0.1 DATA_DIR=./data/live npm start` to keep live history separate.
 
 ## Verify the input
 

@@ -101,7 +101,6 @@ export function createApp(
         version: "1.0.0",
         db: dbOk ? "ok" : "error",
         mode: config.demoMode ? "demo" : "live",
-        b3iq_api_url: config.b3iqApiUrl,
         default_harness: config.defaultHarness,
         default_model: config.defaultModel,
         webhook_signature_required: Boolean(config.githubWebhookSecret),

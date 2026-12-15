@@ -81,7 +81,7 @@ export class ReviewOrchestrator {
   constructor(config: AppConfig, store: ReviewStore, b3iq?: B3IQClient) {
     this.config = config;
     this.store = store;
-    this.b3iq = b3iq ?? new B3IQClient(config);
+    this.b3iq = b3iq ?? new B3IQClient();
   }
 
   subscribe(reviewId: string, listener: StreamListener): () => void {
