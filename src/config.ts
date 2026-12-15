@@ -6,8 +6,6 @@ export interface AppConfig {
   host: string;
   dataDir: string;
   dbPath: string;
-  b3iqApiUrl: string;
-  b3iqApiKey: string;
   defaultHarness: HarnessKind;
   defaultAgentName: string;
   defaultModel: string;
@@ -39,12 +37,6 @@ export function loadConfig(
   const host = env.HOST?.trim() || "0.0.0.0";
   const dataDir = path.resolve(env.DATA_DIR?.trim() || "./data");
   const dbPath = path.join(dataDir, "pr-autopilot.db");
-  const b3iqApiUrl = (
-    env.B3IQ_API_URL?.trim() ||
-    env.B3OS_API_URL?.trim() ||
-    "http://127.0.0.1:7700"
-  ).replace(/\/+$/, "");
-  const b3iqApiKey = env.B3IQ_API_KEY?.trim() || env.B3OS_API_KEY?.trim() || "";
   const defaultHarness = normalizeHarnessKind(env.DEFAULT_HARNESS?.trim(), "opencode");
   const defaultAgentName = env.DEFAULT_AGENT_NAME?.trim() || "pr-autopilot-reviewer";
   const defaultModel =
@@ -69,8 +61,6 @@ export function loadConfig(
     host,
     dataDir,
     dbPath,
-    b3iqApiUrl,
-    b3iqApiKey,
     defaultHarness,
     defaultAgentName,
     defaultModel,

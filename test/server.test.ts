@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, createHmac } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -14,6 +14,7 @@ import { parsePrUrl, verifyGitHubSignature, extractWebhookPr } from "../src/gith
 import { ReviewOrchestrator } from "../src/orchestrator.ts";
 import { extractTrailingJsonObject, formatReviewMarkdown, parseReviewOutput } from "../src/parser.ts";
 import type { ReviewRecord } from "../src/types.ts";
+import type { ClientOptions } from "@b3iq/sdk";
 
 interface MockServerHandle {
   url: string;
@@ -35,6 +36,26 @@ function listenServer(server: http.Server): Promise<MockServerHandle> {
       });
     });
   });
+}
+
+/** SDK options that send every call to a mock node and read no key from this machine. */
+function mockNode(url: string, options: ClientOptions = {}): ClientOptions {
+  return { nodeUrl: url, apiKey: null, ...options };
+}
+
+/** Answers with an RFC 9457 problem, the error body of the B3IQ API. */
+function sendProblem(
+  res: http.ServerResponse,
+  status: number,
+  code: string,
+  detail: string,
+  extra: Record<string, unknown> = {},
+  headers: Record<string, string> = {},
+): void {
+  res.writeHead(status, { "Content-Type": "application/problem+json", ...headers });
+  res.end(
+    JSON.stringify({ type: `https://docs.b3iq.org/errors#${code}`, title: code, status, code, detail, ...extra }),
+  );
 }
 
 function readBody(req: http.IncomingMessage): Promise<string> {
@@ -186,9 +207,40 @@ describe("PR Autopilot unit helpers", () => {
     assert.equal(parsed.findings[0].title, 'Use "prepared" statements');
   });
 
-  it("falls back to B3OS_API_KEY in loadConfig", () => {
-    const cfg = loadConfig({ B3OS_API_KEY: "b3os_secret_key" });
-    assert.equal(cfg.b3iqApiKey, "b3os_secret_key");
+  it("falls back to B3OS_API_KEY for the key sent to the API", async () => {
+    const keys = { B3IQ_API_KEY: process.env.B3IQ_API_KEY, B3OS_API_KEY: process.env.B3OS_API_KEY };
+    delete process.env.B3IQ_API_KEY;
+    process.env.B3OS_API_KEY = "b3os_secret_key";
+    const seen: Array<string | null> = [];
+    try {
+      const client = new B3IQClient({
+        baseUrl: "https://api.b3iq.test",
+        nodeUrl: null,
+        socketPath: false,
+        fetch: async (_url, init) => {
+          seen.push(new Headers(init?.headers).get("authorization"));
+          return Response.json({ object: "list", data: [] });
+        },
+      });
+      assert.deepEqual(await client.listHarnessKinds(), []);
+    } finally {
+      for (const [name, value] of Object.entries(keys)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
+    assert.deepEqual(seen, ["Bearer b3os_secret_key"]);
+  });
+
+  it("reaches B3IQ only through @b3iq/sdk", () => {
+    const src = new URL("../src/", import.meta.url);
+    for (const file of readdirSync(src)) {
+      // github.ts calls the GitHub API, a third party, directly.
+      if (file === "github.ts") continue;
+      const code = readFileSync(new URL(file, src), "utf8");
+      assert.doesNotMatch(code, /\/v1\/[a-z]/, `${file} names an API path: call it through @b3iq/sdk`);
+      assert.doesNotMatch(code, /\bfetch\(/, `${file} calls fetch: call B3IQ through @b3iq/sdk`);
+    }
   });
 });
 
@@ -329,8 +381,7 @@ describe("PR Autopilot HTTP API & B3IQ Harness Integration", () => {
         const name = decodeURIComponent(agentMatch[1]);
         const existing = createdAgents.get(name);
         if (!existing) {
-          res.writeHead(404, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({ error: { code: "agent_not_found", message: "Not found" } }));
+          sendProblem(res, 404, "agent_not_found", "Not found");
           return;
         }
         res.writeHead(200, { "Content-Type": "application/json" });
@@ -342,8 +393,7 @@ describe("PR Autopilot HTTP API & B3IQ Harness Integration", () => {
         const name = decodeURIComponent(agentMatch[1]);
         const existing = createdAgents.get(name);
         if (!existing) {
-          res.writeHead(404, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({ error: { code: "agent_not_found", message: "Not found" } }));
+          sendProblem(res, 404, "agent_not_found", "Not found");
           return;
         }
         const updated = {
@@ -358,8 +408,11 @@ describe("PR Autopilot HTTP API & B3IQ Harness Integration", () => {
         return;
       }
 
-      // Streamed turn endpoint
-      if (method === "POST" && /^\/v1\/agents\/[^/]+\/instances\/[^/]+\/messages$/.test(url.pathname)) {
+      // A turn's events, as the answer to sending it and when read again by session
+      if (
+        (method === "POST" && /^\/v1\/agents\/[^/]+\/instances\/[^/]+\/messages$/.test(url.pathname)) ||
+        (method === "GET" && /^\/v1\/agents\/sessions\/[^/]+\/events$/.test(url.pathname))
+      ) {
         const sessionId = "ses_01test00000000000000000009";
         const traceId = "abcdef0123456789abcdef0123456789";
         const finalText = "```json\n" + JSON.stringify(sampleHarnessJson, null, 2) + "\n```";
@@ -432,7 +485,7 @@ describe("PR Autopilot HTTP API & B3IQ Harness Integration", () => {
         sendFrame("job.succeeded", {
           type: "job.succeeded",
           job_id: sessionId,
-          session: {
+          job: {
             id: sessionId,
             trace_id: traceId,
             woke_from: "warm",
@@ -559,8 +612,7 @@ describe("PR Autopilot HTTP API & B3IQ Harness Integration", () => {
         return;
       }
 
-      res.writeHead(404, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ error: `Unhandled mock B3IQ route ${method} ${url.pathname}` }));
+      sendProblem(res, 404, "route_not_found", `Unhandled mock B3IQ route ${method} ${url.pathname}`);
     });
 
     // Mock GitHub API Server
@@ -616,7 +668,6 @@ describe("PR Autopilot HTTP API & B3IQ Harness Integration", () => {
 
     const config = loadConfig({
       DATA_DIR: tempDir,
-      B3IQ_API_URL: b3iqMock.url,
       GITHUB_API_URL: githubMock.url,
       GITHUB_WEBHOOK_SECRET: webhookSecret,
       DEFAULT_HARNESS: "opencode",
@@ -625,7 +676,7 @@ describe("PR Autopilot HTTP API & B3IQ Harness Integration", () => {
     });
 
     store = new ReviewStore(config.dbPath);
-    orchestrator = new ReviewOrchestrator(config, store);
+    orchestrator = new ReviewOrchestrator(config, store, new B3IQClient(mockNode(b3iqMock.url)));
     app = createApp(config, store, orchestrator);
   });
 
@@ -858,6 +909,33 @@ describe("PR Autopilot HTTP API & B3IQ Harness Integration", () => {
     }
   });
 
+  it("follows a turn that was already sent from its session's events", async () => {
+    const seen: string[] = [];
+    const turn = await new B3IQClient(mockNode(b3iqMock.url)).streamExistingSession(
+      "ses_01test00000000000000000009",
+      (event) => seen.push(event.type),
+    );
+    assert.deepEqual(seen, [
+      "session.waking",
+      "harness.turn.started",
+      "harness.tool.requested",
+      "harness.tool.completed",
+      "harness.model.completed",
+      "harness.turn.completed",
+      "job.succeeded",
+    ]);
+    assert.equal(turn.status, "succeeded");
+    assert.equal(turn.session_id, "ses_01test00000000000000000009");
+    assert.equal(turn.trace_id, "abcdef0123456789abcdef0123456789");
+    assert.equal(turn.woke_from, "warm");
+    assert.match(turn.result_text, /SQL injection in findUsers/);
+    assert.deepEqual(turn.timing, { model_ms: 510, tool_ms: 145, wall_ms: 780, wake_ms: 35, deliver_ms: 12, harness_ms: 780 });
+    assert.equal(turn.usage.input_tokens, 1800);
+    assert.equal(turn.usage.output_tokens, 420);
+    assert.equal(turn.usage.model_calls, 1);
+    assert.equal(turn.usage.tool_calls, 1);
+  });
+
   it("verifies GitHub webhook HMAC-SHA256 signatures and triggers reviews on pull_request opened", async () => {
     const payload = JSON.stringify({
       action: "opened",
@@ -997,11 +1075,11 @@ describe("PR Autopilot HTTP API & B3IQ Harness Integration", () => {
     const offlineDir = mkdtempSync(path.join(tmpdir(), "b3-pr-autopilot-offline-"));
     const offlineConfig = loadConfig({
       DATA_DIR: offlineDir,
-      B3IQ_API_URL: "http://127.0.0.1:1",
       DEMO_MODE: "0",
     });
     const offlineStore = new ReviewStore(offlineConfig.dbPath);
-    const offlineOrch = new ReviewOrchestrator(offlineConfig, offlineStore);
+    const offlineClient = new B3IQClient(mockNode("http://127.0.0.1:1", { maxRetries: 0 }));
+    const offlineOrch = new ReviewOrchestrator(offlineConfig, offlineStore, offlineClient);
     const offlineApp = createApp(offlineConfig, offlineStore, offlineOrch);
 
     try {
@@ -1024,29 +1102,30 @@ describe("PR Autopilot HTTP API & B3IQ Harness Integration", () => {
       await readBody(req);
       calls.push(req.method!);
       res.setHeader("Connection", "close");
-      res.setHeader("Content-Type", "application/problem+json");
       res.setHeader("x-request-id", "private-canary");
       if (req.method === "GET" && scenario === "different_app") {
+        res.setHeader("Content-Type", "application/json");
         res.end(JSON.stringify({name:"pr-autopilot-reviewer", metadata:{app:"other"},harness:{kind:"opencode"}}));
         return;
       }
       if (req.method === "GET" && scenario === "existing") {
+        res.setHeader("Content-Type", "application/json");
         res.end(JSON.stringify({name:"pr-autopilot-reviewer", revision:1, metadata:{app:"pr-autopilot"},harness:{kind:"opencode"}}));
         return;
       }
       if (req.method === "PATCH" || req.method === "POST") {
-        res.statusCode = 403;
-        res.end(JSON.stringify({code:"forbidden", reason:"scope_escalation", detail:"private-canary"}));
+        sendProblem(res, 403, "forbidden", "private-canary", {reason:"scope_escalation", instance:"private-canary"});
         return;
       }
-      res.statusCode = scenario === "personal" ? 403 : 404;
-      res.end(JSON.stringify(scenario === "personal"
-        ? {error:{code:"harness_personal_agent", message:"private-canary"}}
-        : {code:scenario, detail:"private-canary", hint:"private-canary", reason:"private-canary"}));
+      if (scenario === "personal") {
+        sendProblem(res, 403, "harness_personal_agent", "private-canary", {instance:"private-canary"});
+        return;
+      }
+      sendProblem(res, 404, scenario, "private-canary", {reason:"private-canary", instance:"private-canary"});
     }));
-    const cfg = loadConfig({ B3IQ_API_URL: handle.url, B3IQ_API_KEY:"in-sandbox", DEMO_MODE:"0" });
+    const cfg = loadConfig({ DEMO_MODE:"0" });
     const db = new ReviewStore(":memory:");
-    const orch = new ReviewOrchestrator(cfg, db, new B3IQClient(cfg));
+    const orch = new ReviewOrchestrator(cfg, db, new B3IQClient(mockNode(handle.url)));
     const api = createApp(cfg, db, orch);
     try {
       scenario = "different_app";
@@ -1080,24 +1159,24 @@ describe("PR Autopilot HTTP API & B3IQ Harness Integration", () => {
     }
   });
 
-  it("retries transient 429/503, skips 403/404, omits Bearer in-sandbox on /v1/agents, and falls back to direct inference", async () => {
+  it("retries a busy API (429/503), skips 403/404, sends no key to the node, and falls back to direct inference", async () => {
     let agentListAttempts = 0;
+    let cancelAttempts = 0;
     let retryTestCalls = 0;
-    const seenAgentAuth: Array<string | undefined> = [];
+    const seenAuth: Array<string | undefined> = [];
 
     const fallbackServer = http.createServer(async (req, res) => {
       const url = new URL(req.url ?? "/", "http://127.0.0.1");
       res.setHeader("Connection", "close");
+      seenAuth.push(req.headers.authorization);
       if (url.pathname === "/v1/agents/sessions/ses_busy/cancel") {
-        res.writeHead(429, { "Content-Type": "application/json", "Retry-After": "0" });
-        res.end(JSON.stringify({ error: { code: "concurrency_limited", message: "max runs active" } }));
+        cancelAttempts += 1;
+        sendProblem(res, 429, "concurrency_limited", "max runs active", {}, { "Retry-After": "0" });
         return;
       }
       if (url.pathname === "/v1/agents/harnesses" || url.pathname === "/v1/agents" || url.pathname.startsWith("/v1/agents/")) {
-        seenAgentAuth.push(req.headers.authorization);
         agentListAttempts += 1;
-        res.writeHead(403, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ error: { code: "feature_disabled", message: "Harnesses disabled for org" } }));
+        sendProblem(res, 403, "feature_disabled", "Harnesses disabled for org");
         return;
       }
       if (url.pathname === "/v1/infer/chat/completions") {
@@ -1143,21 +1222,18 @@ describe("PR Autopilot HTTP API & B3IQ Harness Integration", () => {
         );
         return;
       }
-      res.writeHead(404, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ error: { code: "not_found", message: "missing" } }));
+      sendProblem(res, 404, "route_not_found", "missing");
     });
 
     const handle = await listenServer(fallbackServer);
     const fbDir = mkdtempSync(path.join(tmpdir(), "b3-pr-autopilot-fb-"));
     const fbConfig = loadConfig({
       DATA_DIR: fbDir,
-      B3IQ_API_URL: handle.url,
-      B3IQ_API_KEY: "in-sandbox",
       GITHUB_API_URL: githubMock.url,
       DEMO_MODE: "0",
     });
     const fbStore = new ReviewStore(fbConfig.dbPath);
-    const fbClient = new B3IQClient(fbConfig, { retryDelaysMs: [0, 0, 0] });
+    const fbClient = new B3IQClient(mockNode(handle.url));
     const fbOrch = new ReviewOrchestrator(fbConfig, fbStore, fbClient);
     const fbApp = createApp(fbConfig, fbStore, fbOrch);
 
@@ -1170,8 +1246,6 @@ describe("PR Autopilot HTTP API & B3IQ Harness Integration", () => {
       assert.match(hJson.notice, /falling back to direct inference/i);
       // 403 must NOT be retried (at most 1 attempt per parallel call)
       assert.ok(agentListAttempts >= 1 && agentListAttempts <= 2);
-      // Placeholder "in-sandbox" must NOT be sent on /v1/agents*
-      assert.ok(seenAgentAuth.every((h) => h === undefined));
 
       // Launching a PR review gracefully falls back to direct inference & retries 503 + 429
       const launch = await fbApp.request("/api/reviews", {
@@ -1196,7 +1270,7 @@ describe("PR Autopilot HTTP API & B3IQ Harness Integration", () => {
       assert.match(fallback?.summary || "", /HTTP 403.*feature_disabled/);
       assert.doesNotMatch(fallback?.summary || "", /Harnesses disabled for org/);
 
-      // Exhausted 429 concurrency_limited surfaces clear human-readable text
+      // A 429 concurrency_limited that outlasts three retries surfaces clear human-readable text
       await assert.rejects(
         () => fbClient.cancelSession("ses_busy"),
         (err: unknown) => {
@@ -1206,6 +1280,9 @@ describe("PR Autopilot HTTP API & B3IQ Harness Integration", () => {
           return true;
         },
       );
+      assert.equal(cancelAttempts, 4);
+      // The node's own API takes no key: the service's grant decides what it may call.
+      assert.ok(seenAuth.length > 0 && seenAuth.every((h) => h === undefined));
     } finally {
       await fbOrch.shutdown();
       fbStore.close();
