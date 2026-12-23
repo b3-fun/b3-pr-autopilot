@@ -50,7 +50,7 @@ Deploy [b3iq.yaml](./b3iq.yaml) with access to B3IQ inference and agent read, wr
 
 - **Agent** — `DEFAULT_HARNESS` accepts `opencode`, `codex`, `pi` or `claude-code`. Availability depends on the deployment. `DEFAULT_MODEL` defaults to `b3os/default`.
 - **History** — The server keeps reviews, source snapshots and traces in SQLite on `/data`. A 30-day HttpOnly cookie scopes access to this browser. Losing the cookie removes access but leaves records on disk. Rows created before browser scoping remain hidden.
-- **GitHub** — `GITHUB_TOKEN` is optional for public PRs. Set `GITHUB_WEBHOOK_SECRET` to enable signed deliveries to `POST /api/webhooks/github`. The default service port is public. Restrict access before exposing paid actions.
+- **GitHub** — `GITHUB_TOKEN` is optional for public PRs. Set `GITHUB_WEBHOOK_SECRET` to enable signed deliveries to `POST /api/webhooks/github`. The app opens with a link you share (`b3iq app link`), and GitHub can't use one. For webhooks, set `access: public` in the manifest, which needs credit on your account. Anyone can then start paid reviews.
 
 For a local live run, unset `DEMO_MODE` and set `B3IQ_API_KEY` to a key from [b3iq.org/dashboard/keys](https://b3iq.org/dashboard/keys). Use `HOST=127.0.0.1 DATA_DIR=./data/live npm start` to keep live history separate.
 
